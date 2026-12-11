@@ -16,6 +16,7 @@ S1 · S2 사출 라인의 검사 입력, 관리도·공정능력 판정, 알람(
 | `src/SEau.Spc.Infrastructure` | Dapper + SQL Server 데이터 접근, 인증, 알람, 데모 공장 |
 | `src/SEau.Spc.Contracts` | API DTO |
 | `src/SEau.Spc.Biometrics` | 지문 스캐너 연동 |
+| `src/SEau.Spc.Demo` | 브라우저만으로 도는 데모 사이트 (GitHub Pages, 아래 참고) |
 | `database` | SQL Server 스키마 스크립트(번호 순서대로 실행), `dev/` 는 개발용 샘플 |
 | `tests` | Engine · Biometrics 단위 테스트, API 통합 테스트(실제 SQL Server 사용) |
 
@@ -99,6 +100,24 @@ API 통합 테스트는 실행할 때마다 `SEauSpc_ApiTest_<PC이름>` DB 를 
 
 `Demo:Enabled = true` 인 PC 에서 웹을 실행하면 데모 공장이 60일치 데이터를 채우고 15초마다 새 검사를 넣습니다 (처음 실행 때 몇 분 걸릴 수 있음).
 여러 PC 에서 켜 두어도 DB 잠금으로 **한 곳에서만** 돌고, 나머지는 대기하다가 그 PC 가 꺼지면 이어받습니다.
+
+## 브라우저 데모 사이트 (GitHub Pages)
+
+설치·DB 없이 주소만으로 화면을 둘러볼 수 있는 데모입니다 (`src/SEau.Spc.Demo`, Blazor WebAssembly).
+
+- 모든 데이터는 **보는 사람의 브라우저 안**에서 만들어집니다. 서버·DB 에 접속하지 않고, 새로고침하면 처음 상태로 돌아갑니다.
+- 데모 계정: `9001` 품질 관리자, `1001` 검사원 · PIN `2468` (화면 왼쪽 아래 안내 상자에도 표시). 실제 계정과 무관한 가짜 직원입니다.
+- 동작: 공용 개발 DB 에서 뽑은 60일치 스냅샷(`wwwroot/data/snapshot.json`)을 7일 단위로 옮겨 "오늘"에 맞추고, 남는 며칠은 서버 데모 공장과 같은 공정 모델(`DemoPlantModel.cs`)로 이어서 만든 뒤 15초마다 새 검사를 넣습니다. 알람 평가·확인·종결도 서버와 같은 규칙입니다.
+- 업무 로직은 `Infrastructure` 의 SQL 을 메모리 LINQ 로 옮긴 것(`src/SEau.Spc.Demo/Services`)이라, 서버 로직을 바꾸면 여기도 같이 맞춰야 합니다.
+
+| 할 일 | 명령 |
+|---|---|
+| 로컬 실행 | `dotnet run --project src\SEau.Spc.Demo -c Release` |
+| 스냅샷 새로 뽑기 (데모 공장이 도는 개발 DB 필요) | `.\tools\Export-DemoSnapshot.ps1` |
+| Pages 용 정적 파일 만들기 | `.\tools\Publish-Demo.ps1 -BasePath /저장소이름/` → `artifacts\demo-site` |
+
+스냅샷이 오래되어도 화면은 항상 "지금"까지 이어지지만, 7일 단위 이동 뒤 남는 구간을 처음 열 때 만들므로 몇 주에 한 번 새로 뽑아 두면 첫 화면이 빨라집니다.
+시험용으로 주소에 `?fastforward=6.9` 를 붙이면 스냅샷이 6.9일 지난 상황(이어 채우기 최대)을 재현합니다.
 
 ## 작업 규칙
 

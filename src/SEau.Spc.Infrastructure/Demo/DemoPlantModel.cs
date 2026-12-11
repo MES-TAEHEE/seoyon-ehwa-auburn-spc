@@ -144,7 +144,17 @@ public static class DemoPlantModel
 
     public static DateTime ToLocal(DateTimeOffset t) => TimeZoneInfo.ConvertTime(t, Zone).DateTime;
 
+    /// <summary>하루 계획은 (설비, 날짜)로 정해지는 고정값이라 한 번만 만든다. 측정값마다 여러 번 쓰인다 (브라우저 데모에서 특히 비싸다)</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Machine, DateOnly Date), DayPlan> Plans = new();
+
     public static DayPlan Plan(MachineDef m, DateOnly date)
+    {
+        if (Plans.Count > 20_000)
+            Plans.Clear();
+        return Plans.GetOrAdd((m.Code, date), static (key, m) => BuildPlan(m, key.Date), m);
+    }
+
+    private static DayPlan BuildPlan(MachineDef m, DateOnly date)
     {
         var r = Rng($"plan|{m.Code}|{date:yyyyMMdd}");
         DateTimeOffset? lot = null;

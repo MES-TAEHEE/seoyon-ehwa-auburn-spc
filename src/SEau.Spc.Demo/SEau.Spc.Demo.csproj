@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <!--
+    브라우저 전용 데모 (GitHub Pages). 서버·SQL Server 없이 웹 화면(SEau.Spc.Shared)을 그대로 띄운다.
+    데이터: wwwroot/data/snapshot.json (tools/Export-DemoSnapshot.ps1) + 브라우저 안의 데모 공장(DemoPlantModel 공유)
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>SEau.Spc.Demo</RootNamespace>
+    <!-- 공장 시간대(America/Chicago) 계산에 필요 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <BlazorEnableTimeZoneSupport>true</BlazorEnableTimeZoneSupport>
+    <!-- GitHub Pages 는 .dll 을 막는 경우가 있어 기본(webcil)을 유지 -->
+    <WasmEnableWebcil>true</WasmEnableWebcil>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="9.0.5" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="9.0.5" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SEau.Spc.Shared\SEau.Spc.Shared.csproj" />
+    <ProjectReference Include="..\SEau.Spc.Contracts\SEau.Spc.Contracts.csproj" />
+    <ProjectReference Include="..\SEau.Spc.Engine\SEau.Spc.Engine.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 공정 모델은 서버 데모 공장과 같은 파일을 쓴다 (값이 시각의 함수 → 서버·브라우저가 같은 값을 만든다) -->
+    <Compile Include="..\SEau.Spc.Infrastructure\Demo\DemoPlantModel.cs" Link="Data\DemoPlantModel.cs" />
+  </ItemGroup>
+
+</Project>
