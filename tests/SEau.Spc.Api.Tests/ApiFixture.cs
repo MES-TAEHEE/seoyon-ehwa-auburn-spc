@@ -9,12 +9,13 @@ using SEau.Spc.Contracts;
 namespace SEau.Spc.Api.Tests;
 
 /// <summary>
-/// 테스트 전용 DB(SEauSpc_ApiTest)를 매 실행마다 새로 만들고 database/*.sql + dev 샘플을 배포한 뒤 웹 호스트를 띄운다.
+/// 테스트 전용 DB(SEauSpc_ApiTest_{PC 이름})를 매 실행마다 새로 만들고 database/*.sql + dev 샘플을 배포한 뒤 웹 호스트를 띄운다.
 /// 로컬 SQL Server(Windows 인증)가 필요하다. 다른 서버는 환경 변수 SPC_TEST_SQL 로 지정.
 /// </summary>
 public sealed class ApiFixture : IAsyncLifetime
 {
-    public const string Database = "SEauSpc_ApiTest";
+    /// <summary>공용 SQL 서버에서 여러 PC 가 동시에 돌려도 부딪히지 않도록 PC 이름을 붙인다</summary>
+    public static readonly string Database = "SEauSpc_ApiTest_" + new string(Environment.MachineName.Where(char.IsAsciiLetterOrDigit).ToArray());
     public const string LockUserNo = "1003";
 
     private readonly string _server = Environment.GetEnvironmentVariable("SPC_TEST_SQL") ?? "localhost";
@@ -140,7 +141,7 @@ public sealed class ApiFixture : IAsyncLifetime
     }
 }
 
-/// <summary>테스트 DB(SEauSpc_ApiTest) 전용 데모 사용자 PIN. 개발 DB 의 PIN 은 각자 appsettings.Development.json 에 둔다</summary>
+/// <summary>테스트 DB 전용 데모 사용자 PIN (테스트마다 새로 만드는 DB 에만 쓰인다)</summary>
 public static class Demo
 {
     public const string InspectorNo = "1001";

@@ -30,7 +30,7 @@
         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
     }
 
-    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" PanelClass="pt-3">
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" TabPanelsClass="pt-3">
         @* ---------------------------------------------------------------- 사용자 *@
         <MudTabPanel Text="@($"Users ({_users.Count(u => u.IsActive)})")">
             <MudGrid Spacing="3">

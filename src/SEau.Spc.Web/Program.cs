@@ -72,6 +72,31 @@ builder.Services.AddScoped<ISpcData, InProcessSpcData>();
 
 var app = builder.Build();
 
+// ---------- 명령줄: 최초 관리자 PIN 설정 ----------
+// dotnet run --project src\SEau.Spc.Web -- set-pin 9001
+// PIN 은 화면에서 입력받아 해시로만 DB 에 저장한다 (설정 파일·명령 기록에 남지 않음). 웹 서버는 띄우지 않는다.
+if (args is ["set-pin", var employeeNo, ..])
+{
+    var pin = ReadHidden($"New PIN for {employeeNo}: ");
+    if (pin != ReadHidden("Repeat PIN: "))
+    {
+        Console.Error.WriteLine("PINs do not match. Nothing was changed.");
+        Environment.ExitCode = 1;
+        return;
+    }
+    try
+    {
+        var name = await app.Services.GetRequiredService<DevSeeder>().SetPinAsync(spc.PlantCode, employeeNo, pin, CancellationToken.None);
+        Console.WriteLine($"PIN set for {employeeNo} ({name}). Manage other accounts in Users & devices.");
+    }
+    catch (ArgumentException ex)
+    {
+        Console.Error.WriteLine(ex.Message + " Nothing was changed.");
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -101,6 +126,28 @@ app.MapRazorComponents<App>()
     .AddAdditionalAssemblies(typeof(SEau.Spc.Shared._Imports).Assembly);
 
 app.Run();
+
+static string ReadHidden(string prompt)
+{
+    Console.Write(prompt);
+    var sb = new System.Text.StringBuilder();
+    while (true)
+    {
+        var key = Console.ReadKey(intercept: true);
+        if (key.Key == ConsoleKey.Enter)
+            break;
+        if (key.Key == ConsoleKey.Backspace)
+        {
+            if (sb.Length > 0)
+                sb.Length--;
+            continue;
+        }
+        if (!char.IsControl(key.KeyChar))
+            sb.Append(key.KeyChar);
+    }
+    Console.WriteLine();
+    return sb.ToString();
+}
 
 /// <summary>통합 테스트(WebApplicationFactory)용</summary>
 public partial class Program;

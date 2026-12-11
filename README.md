@@ -19,50 +19,86 @@ S1 · S2 사출 라인의 검사 입력, 관리도·공정능력 판정, 알람(
 | `database` | SQL Server 스키마 스크립트(번호 순서대로 실행), `dev/` 는 개발용 샘플 |
 | `tests` | Engine · Biometrics 단위 테스트, API 통합 테스트(실제 SQL Server 사용) |
 
-## 처음 받아서 실행하기 (Windows)
+## 개발 환경 구조
+
+개발자는 모두 **공용 개발 DB 하나**(`SEauSpc_Dev`)를 같이 씁니다.
+
+| 무엇 | 어디에 | 누가 관리 |
+|---|---|---|
+| 로그인 계정·PIN | 공용 DB (`sec.AppUser`, `sec.UserCredential`, PIN 은 해시만 저장) | 관리자가 **Users & devices** 화면에서 만들고, 초기 PIN 은 본인에게 따로 전달 |
+| DB 접속 정보 | 각자 `appsettings.Development.json` (깃에 안 올림) | 본인 |
+| 로그인 토큰 서명 키 | 각자 `appsettings.Development.json` (PC 마다 무작위) | 설정 스크립트가 자동 생성 |
+| 지문 템플릿 키 | 각자 `appsettings.Development.json` | 관리자가 **모두에게 같은 값**을 따로 전달 (DB·깃에 두지 않음) |
+
+계정·PIN 은 설정 파일에 넣지 않습니다. 첫 로그인 때 받은 초기 PIN 을 새 PIN 으로 바꾸게 됩니다.
+
+## 처음 받아서 실행하기 (Windows, 개발자)
 
 ### 1. 필요한 것
 
 - .NET 9 SDK
-- SQL Server (Developer / Express / LocalDB 중 하나, Windows 인증)
+- 공용 개발 DB 접속 권한 (Windows 인증 또는 SQL 계정) — 관리자에게 요청
+- 관리자에게 받을 것: **DB 서버 이름**, **지문 템플릿 키**, **내 사번과 초기 PIN**
 - 태블릿 앱을 빌드할 때만: Visual Studio 2022 + .NET MAUI 워크로드, Android SDK
 
-### 2. 개발 DB 만들기
+### 2. 개발 설정 파일 만들기
 
 ```powershell
-.\database\deploy.ps1 -IncludeDevSeed
+.\tools\New-DevSettings.ps1 -Server <DB서버이름>
 ```
 
-기본값은 `localhost` 의 `SEauSpc_Dev` 입니다. 다른 서버면 `-Server "localhost\SQLEXPRESS"` 처럼 지정합니다.
-
-### 3. 개발 설정 파일 만들기
-
-```powershell
-.\tools\New-DevSettings.ps1
-```
-
-`src/SEau.Spc.Web/appsettings.Development.json` 을 만들고, 서명 키·지문 템플릿 키를 무작위로 넣고, 데모 사용자 PIN 을 정해 화면에 보여 줍니다.
-
+- DB 연결을 확인하고, 지문 템플릿 키를 입력창에서 받아 `src/SEau.Spc.Web/appsettings.Development.json` 을 만듭니다.
+- SQL 계정으로 접속하면 `-SqlUser <계정>` 을 붙입니다 (비밀번호는 입력창에서).
 - 이 파일은 **깃에 올리지 않습니다** (`.gitignore`). 각자 PC 에만 둡니다.
-- 데모 사용자: `1001`·`1002` 검사원, `9001` QA 관리자
-- 2단계에서 SQL 서버를 바꿨다면 `-Server` 도 같이 줍니다.
 
-### 4. 웹 실행
+### 3. 웹 실행
 
 ```powershell
 dotnet run --project src\SEau.Spc.Web --launch-profile http
 ```
 
-브라우저에서 http://localhost:5175 를 열고 위 PIN 으로 로그인합니다.
-`Demo:Enabled = true` 이면 데모 공장이 60일치 데이터를 채우고 15초마다 새 검사를 넣습니다 (처음 실행 때 몇 분 걸릴 수 있음).
+브라우저에서 http://localhost:5175 를 열고 받은 사번·초기 PIN 으로 로그인한 뒤 새 PIN 을 정합니다.
 
-### 5. 테스트
+### 4. 테스트
 
 ```powershell
 dotnet test src\SEau.Spc.sln
 ```
 
-API 통합 테스트는 실행할 때마다 `SEauSpc_ApiTest` DB 를 새로 만듭니다. 로컬 SQL Server 가 아니면 환경 변수 `SPC_TEST_SQL` 에 서버 이름을 넣습니다.
+API 통합 테스트는 실행할 때마다 `SEauSpc_ApiTest_<PC이름>` DB 를 새로 만들고 지웁니다 (공용 DB 는 건드리지 않음). 로컬 SQL Server 가 아니면 환경 변수 `SPC_TEST_SQL` 에 서버 이름을 넣습니다 (DB 생성 권한 필요).
+
+## 공용 개발 DB 준비 (관리자, 처음 한 번)
+
+1. **DB 만들기** — 스키마 + 개발 샘플(공장·호기·품목·데모 사용자)
+
+   ```powershell
+   .\database\deploy.ps1 -Server <DB서버이름> -IncludeDevSeed
+   ```
+
+   SQL 계정이면 `-SqlUser <계정>` 을 붙입니다. 이후 스키마 변경도 같은 명령으로 반영합니다.
+
+2. **지문 템플릿 키 정하기** — 아래 명령으로 만든 값을 안전하게 보관하고 개발자에게만 전달합니다. 바꾸면 이미 등록된 지문을 읽을 수 없습니다.
+
+   ```powershell
+   [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+   ```
+
+3. **내 설정 파일 만들기** — 위 2단계와 같고, 데모 공장을 돌릴 PC 라면 `-Demo` 를 붙입니다.
+
+4. **첫 관리자 PIN 넣기** — 빈 DB 에는 로그인할 관리자가 없으므로 한 번만 명령줄로 넣습니다. PIN 은 화면에서 입력받아 해시로만 저장되고, 파일·명령 기록에 남지 않습니다.
+
+   ```powershell
+   dotnet run --project src\SEau.Spc.Web -- set-pin 9001
+   ```
+
+   PIN 을 잊었거나 잠겼을 때도 같은 명령으로 다시 정합니다.
+
+5. **직원 계정 만들기** — 웹에 로그인해 **Users & devices** 화면에서 사번·이름·역할을 넣고 초기 PIN 을 정한 뒤, 본인에게 따로 전달합니다.
+
+### 데모 공장
+
+`Demo:Enabled = true` 인 PC 에서 웹을 실행하면 데모 공장이 60일치 데이터를 채우고 15초마다 새 검사를 넣습니다 (처음 실행 때 몇 분 걸릴 수 있음).
+여러 PC 에서 켜 두어도 DB 잠금으로 **한 곳에서만** 돌고, 나머지는 대기하다가 그 PC 가 꺼지면 이어받습니다.
 
 ## 작업 규칙
 

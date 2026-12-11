@@ -34,7 +34,7 @@
         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
     }
 
-    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" TabHeaderClass="spc-noprint" PanelClass="pt-3">
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" TabHeaderClass="spc-noprint" TabPanelsClass="pt-3">
         <MudTabPanel Text="@($"Machines ({_machines.Count(m => m.IsActive)})")">
             <MudGrid Spacing="3">
                 <MudItem xs="12" lg="@(_m is null ? 12 : 7)">

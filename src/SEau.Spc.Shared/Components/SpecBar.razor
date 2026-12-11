@@ -2,7 +2,7 @@
 @if (Lsl is not null || Usl is not null)
 {
     var lo = Lsl ?? (Target ?? Usl!.Value) - Math.Abs((Usl!.Value - (Target ?? Usl.Value))) - 1;
-    var hi = Usl ?? (Target ?? Lsl!.Value) + Math.Abs(((Target ?? Lsl!.Value) - Lsl.Value)) + 1;
+    var hi = Usl ?? (Target ?? Lsl!.Value) + Math.Abs(((Target ?? Lsl!.Value) - Lsl!.Value)) + 1;
     var span = hi - lo;
     var t = Target is { } tv && span > 0 ? (double)((tv - lo) / span) * 100 : 50;
     <div class="spc-specbar" role="img" aria-label="@Aria">

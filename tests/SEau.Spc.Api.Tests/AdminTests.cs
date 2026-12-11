@@ -13,6 +13,23 @@ public sealed class AdminTests(ApiFixture fx)
     private async Task<HttpClient> ManagerAsync() => fx.Client((await fx.LoginAsync(Demo.ManagerNo, Demo.ManagerPin)).AccessToken);
 
     [Fact]
+    public async Task Set_pin_command_bootstraps_an_admin_without_config()
+    {
+        await fx.ExecuteAsync("INSERT sec.AppUser (PlantCode, EmployeeNo, DisplayName) VALUES ('SEAU', '9300', N'Bootstrap admin');");
+        var seeder = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<SEau.Spc.Infrastructure.DevSeeder>(fx.Factory.Services);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => seeder.SetPinAsync("SEAU", "9300", "1234", default));   // 연속 숫자
+        await Assert.ThrowsAsync<ArgumentException>(() => seeder.SetPinAsync("SEAU", "0000-none", "4826", default));
+
+        Assert.Equal("Bootstrap admin", await seeder.SetPinAsync("SEAU", "9300", "4826", default));
+        Assert.False(string.IsNullOrEmpty((await fx.LoginAsync("9300", "4826")).AccessToken));
+
+        // 다시 설정하면 새 PIN 으로 바뀐다 (잠금 해제 겸용)
+        await seeder.SetPinAsync("SEAU", "9300", "7391", default);
+        Assert.False(string.IsNullOrEmpty((await fx.LoginAsync("9300", "7391")).AccessToken));
+    }
+
+    [Fact]
     public async Task Inspector_cannot_open_master_data()
     {
         var c = fx.Client((await fx.LoginAsync(Demo.InspectorNo, Demo.InspectorPin)).AccessToken);

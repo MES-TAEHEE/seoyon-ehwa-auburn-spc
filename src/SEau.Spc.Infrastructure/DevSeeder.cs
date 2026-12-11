@@ -26,4 +26,28 @@ public sealed class DevSeeder(SqlConnectionFactory db)
         }
         return seeded;
     }
+
+    /// <summary>
+    /// 최초 관리자 PIN 설정 (명령줄 set-pin). 빈 DB 에는 로그인할 관리자가 없으므로 DB 에 직접 넣는다.
+    /// 그 다음부터 계정·PIN 은 Users &amp; devices 화면에서 관리한다. 잠금도 함께 푼다.
+    /// </summary>
+    public async Task<string> SetPinAsync(string plantCode, string employeeNo, string pin, CancellationToken ct)
+    {
+        if (PinHasher.Validate(pin) is { } problem)
+            throw new ArgumentException(problem);
+        await using var conn = await db.OpenAsync(ct);
+        var user = await conn.QuerySingleOrDefaultAsync<UserRow>(new CommandDefinition("""
+            SELECT u.UserId, u.DisplayName FROM sec.AppUser AS u
+            WHERE u.PlantCode = @plantCode AND u.EmployeeNo = @employeeNo AND u.IsActive = 1
+            """, new { plantCode, employeeNo }, cancellationToken: ct))
+            ?? throw new ArgumentException($"No active user with employee no. {employeeNo}.");
+        await AuthService.UpsertPinAsync(conn, user.UserId, pin, mustChange: false, ct);
+        return user.DisplayName;
+    }
+
+    private sealed class UserRow
+    {
+        public int UserId { get; set; }
+        public string DisplayName { get; set; } = "";
+    }
 }
