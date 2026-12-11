@@ -1,0 +1,727 @@
+﻿@page "/entry"
+@implements IDisposable
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject ILiveUpdates Live
+@inject NavigationManager Nav
+
+<PageTitle>Inspection entry · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* T-01 검사 입력 (FR-TB-02~09): 설비 QR/선택 → 생산 품번·CTQ 자동 → 측정값(규격·관리한계 즉시 표시) + 불량 수량 → 저장 → 알람 평가 결과.
+   웹에서는 태블릿 브라우저·PDA(스캐너 키보드 입력)로 쓰고, MAUI 앱은 같은 화면에 카메라 스캔·오프라인 큐를 붙인다. *@
+<RequireSignIn>
+    @if (!Session.IsInspector)
+    {
+        <MudAlert Severity="Severity.Info">Inspection entry is for inspectors and QA managers.</MudAlert>
+    }
+    else if (_saved is not null)
+    {
+        @* ---------------------------------------------------------------- 3) 저장 결과 *@
+        <div class="spc-entry-done">
+            <MudPaper Outlined="true" Class="pa-6">
+                <MudStack Row="true" Spacing="3" AlignItems="AlignItems.Center">
+                    <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Style="font-size:3rem" />
+                    <div>
+                        <MudText Typo="Typo.h5" Style="font-weight:700">Saved@(_saved.WasDuplicate ? " (already received)" : "")</MudText>
+                        <MudText Color="Color.Secondary">
+                            #@_saved.InspectionId · @_scan?.Machine.MachineCode · @_part?.PartNo · Shift @_saved.ShiftCode · @SpcFormat.Date(_saved.ProductionDate)
+                        </MudText>
+                    </div>
+                </MudStack>
+
+                @if (_saved.OutOfSpecCount > 0)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mt-4">
+                        @_saved.OutOfSpecCount value@(_saved.OutOfSpecCount == 1 ? " is" : "s are") out of specification. Tell the line leader and hold the parts from this cavity.
+                    </MudAlert>
+                }
+                @if (_saved.RaisedAlarms is { Count: > 0 } raised)
+                {
+                    <MudAlert Severity="Severity.Warning" Class="mt-2" Icon="@Icons.Material.Filled.NotificationsActive">
+                        Alarm sent to QA: @string.Join(", ", raised.Distinct().Select(AlarmName))
+                    </MudAlert>
+                }
+                else if (_saved.OutOfSpecCount == 0)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-4">All values in specification and in control. No alarm.</MudAlert>
+                }
+
+                <MudStack Row="true" Spacing="2" Class="mt-5 flex-wrap">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" StartIcon="@Icons.Material.Filled.QrCodeScanner" OnClick="NextMachine">Next machine</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Large" OnClick="SameMachineAsync">Same machine again</MudButton>
+                    <MudButton Variant="Variant.Text" Size="Size.Large" Href="@($"inspections?id={_saved.InspectionId}")">Open record</MudButton>
+                    @if (FirstMeasuredCtq is { } c)
+                    {
+                        <MudButton Variant="Variant.Text" Size="Size.Large" Href="@($"charts?ctqId={c}&machineId={_scan!.Machine.MachineId}")">Control chart</MudButton>
+                    }
+                </MudStack>
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-3">A wrong entry can be voided from the record within 30 minutes.</MudText>
+            </MudPaper>
+        </div>
+    }
+    else if (_scan is null)
+    {
+        @* ---------------------------------------------------------------- 1) 설비 선택 *@
+        <div class="spc-pagehead">
+            <div>
+                <MudText Typo="Typo.h5" Style="font-weight:700">Inspection entry</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">@(_shift is null ? "" : $"Shift {_shift.ShiftCode} · production date {SpcFormat.Date(_shift.ProductionDate)} · ")@Session.DisplayName</MudText>
+            </div>
+            <div class="spc-scanbox">
+                <MudIcon Icon="@Icons.Material.Filled.QrCodeScanner" />
+                <input @ref="_scanInput" class="spc-scaninput" placeholder="Scan machine QR or type S1-IM-03" value="@_scanText"
+                       @oninput="e => _scanText = e.Value?.ToString()" @onkeydown="ScanKeyAsync" autocomplete="off" aria-label="Machine QR" />
+            </div>
+        </div>
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+        }
+
+        @if (_snapshot is null)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else
+        {
+            @foreach (var line in _snapshot.Machines.GroupBy(m => m.LineCode))
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-2 mb-2" Color="Color.Secondary">LINE @line.Key</MudText>
+                <div class="spc-mtiles">
+                    @foreach (var m in line)
+                    {
+                        var runs = RunsOf(m.MachineId);
+                        var due = Due(m, runs);
+                        <button type="button" class="@($"spc-mtile spc-mtile--{due.State}")" @onclick="() => OpenMachineAsync(m.QrCode)" disabled="@_busy">
+                            <span class="spc-mtile__code">@m.MachineCode</span>
+                            @if (runs.Count == 0)
+                            {
+                                <span class="spc-mtile__part spc-muted">No part running</span>
+                            }
+                            else
+                            {
+                                @foreach (var r in runs)
+                                {
+                                    <span class="spc-mtile__part">@r.Part.PartNo <span class="spc-muted">@r.Part.PartName</span></span>
+                                }
+                            }
+                            <span class="spc-mtile__due">@due.Text</span>
+                        </button>
+                    }
+                </div>
+            }
+
+            @if (_mine.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-6 mb-2" Color="Color.Secondary">MY ENTRIES TODAY</MudText>
+                <MudPaper Outlined="true">
+                    @foreach (var i in _mine)
+                    {
+                        <a class="spc-minerow" href="@($"inspections?id={i.InspectionId}")">
+                            <span class="spc-mono">@SpcFormat.Time(i.InspectedAt)</span>
+                            <strong>@i.MachineCode</strong>
+                            <span>@i.PartNo</span>
+                            <span class="spc-muted">@SpcFormat.ProductionTypeName(i.ProductionType)</span>
+                            <span>@i.MeasurementCount values · @i.DefectQty defects</span>
+                            @if (i.OutOfSpecCount > 0) { <span class="spc-tag spc-tag--critical">@i.OutOfSpecCount out of spec</span> }
+                            @if (i.IsVoided) { <span class="spc-tag">Voided</span> }
+                        </a>
+                    }
+                </MudPaper>
+            }
+        }
+    }
+    else
+    {
+        @* ---------------------------------------------------------------- 2) 입력 *@
+        <div class="spc-entryhead">
+            <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" OnClick="NextMachine" aria-label="Back to machines" />
+            <div class="spc-entryhead__machine">
+                <strong>@_scan.Machine.MachineCode</strong>
+                <span class="spc-muted">@_scan.Machine.MachineName</span>
+            </div>
+            <div class="spc-facts spc-facts--row">
+                <div><span>Shift</span><strong>@_scan.Shift.ShiftCode · @SpcFormat.Date(_scan.Shift.ProductionDate)</strong></div>
+                <div><span>Inspector</span><strong>@Session.DisplayName</strong></div>
+            </div>
+        </div>
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+        }
+
+        <MudPaper Outlined="true" Class="pa-4 mb-3">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">PART</MudText>
+                    @if (_scan.RunningParts.Count > 1)
+                    {
+                        <div class="spc-choice">
+                            @foreach (var r in _scan.RunningParts)
+                            {
+                                <button type="button" class="@(r.RunId == _run?.RunId ? "is-on" : "")" @onclick="() => ChooseRunAsync(r)">@r.Part.PartNo<small>@r.Part.PartName</small></button>
+                            }
+                        </div>
+                    }
+                    else if (_part is not null)
+                    {
+                        <div class="spc-partline">
+                            <strong>@_part.PartNo</strong> <span>@_part.PartName</span>
+                            @if (_run is null)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearPart">Change</MudButton>
+                            }
+                        </div>
+                    }
+                    @if (_run is null && _part is null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">No part is registered as running on this machine. Search the part on the label.</MudAlert>
+                        <MudAutocomplete T="PartDto" Label="Part number" SearchFunc="SearchPartsAsync" ToStringFunc="@(p => p is null ? "" : $"{p.PartNo} — {p.PartName}")"
+                                         ValueChanged="ChoosePartAsync" Variant="Variant.Outlined" DebounceInterval="250" MinCharacters="2" ResetValueOnEmptyText="true" />
+                    }
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudTextField @bind-Value="_mold" Label="Mold" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </MudItem>
+                <MudItem xs="6" md="4">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">PRODUCTION</MudText>
+                    <div class="spc-choice spc-choice--small">
+                        @foreach (var t in _snapshot?.ProductionTypes ?? [])
+                        {
+                            <button type="button" class="@(t.ProductionType == _type ? "is-on" : "")" @onclick="() => _type = t.ProductionType">@t.NameEn</button>
+                        }
+                    </div>
+                </MudItem>
+            </MudGrid>
+            @if (_type != ProductionTypes.Mass)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-2">Non-mass entries are kept but are not plotted on control charts.</MudText>
+            }
+        </MudPaper>
+
+        @if (_part is not null)
+        {
+            @* 측정값 *@
+            @foreach (var c in _ctqs.Where(c => c.DataSource != "MES"))
+            {
+                <MudPaper Outlined="true" Class="pa-4 mb-3">
+                    <div class="spc-ctqhead">
+                        <div>
+                            <strong class="spc-ctqhead__code">@c.CtqCode</strong>
+                            <span>@c.CtqName</span> <span class="spc-muted">@c.CtqNameLocal</span>
+                        </div>
+                        <div class="spc-ctqhead__spec">
+                            <span>LSL <b>@SpcFormat.Num(c.Lsl, c.DecimalPlaces)</b></span>
+                            @if (c.TargetValue is not null) { <span>Target <b>@SpcFormat.Num(c.TargetValue, c.DecimalPlaces)</b></span> }
+                            <span>USL <b>@SpcFormat.Num(c.Usl, c.DecimalPlaces)</b></span>
+                            <span class="spc-muted">@c.Unit · n = @c.SubgroupSize</span>
+                        </div>
+                    </div>
+                    @foreach (var cav in Cavities(c))
+                    {
+                        var stats = Stats(c, cav);
+                        <div class="spc-measrow">
+                            @if (cav is not null) { <span class="spc-measrow__cav">Cav @cav</span> }
+                            <div class="spc-measrow__inputs">
+                                @for (var s = 1; s <= c.SubgroupSize; s++)
+                                {
+                                    var key = (c.CtqId, cav, s);
+                                    var state = State(c, key);
+                                    <label class="@($"spc-meas spc-meas--{state}")">
+                                        <span class="spc-meas__no">@s</span>
+                                        <input inputmode="decimal" autocomplete="off" value="@Text(key)" @oninput="e => SetText(key, e.Value?.ToString())" aria-label="@($"{c.CtqCode} sample {s}")" />
+                                        <span class="spc-meas__dev">@Deviation(c, key)</span>
+                                    </label>
+                                }
+                            </div>
+                            <div class="spc-measrow__stats">
+                                @if (stats is { } st)
+                                {
+                                    <span>@(c.SubgroupSize > 1 ? "X̄" : "X") <b>@SpcFormat.Num(st.Mean, c.DecimalPlaces + 1)</b></span>
+                                    @if (c.SubgroupSize > 1) { <span>R <b>@SpcFormat.Num(st.Range, c.DecimalPlaces)</b></span> }
+                                }
+                            </div>
+                            <MiniTrend Points="TrendOf(c.CtqId, cav)" Limits="LimitsOf(c.CtqId, cav)" Pending="stats?.Mean" Lsl="c.Lsl" Usl="c.Usl" Decimals="c.DecimalPlaces" />
+                        </div>
+                    }
+                    @foreach (var key in OutOfSpecKeys(c))
+                    {
+                        <label class="spc-oosconfirm">
+                            <input type="checkbox" checked="@_confirmed.Contains(key)" @onchange="e => ToggleConfirm(key, (bool)e.Value!)" />
+                            <span>@c.CtqCode@(key.Item2 is null ? "" : $" cav {key.Item2}") sample @key.Item3 = <b>@Text(key)</b> is out of spec. I measured it again and the value is correct.</span>
+                        </label>
+                    }
+                </MudPaper>
+            }
+            @if (_ctqs.Any(c => c.DataSource == "MES"))
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-3">
+                    <MudIcon Icon="@Icons.Material.Filled.Scale" Size="Size.Small" Style="vertical-align:middle" />
+                    @string.Join(", ", _ctqs.Where(c => c.DataSource == "MES").Select(c => c.CtqName)) comes from the MES scale automatically — no entry needed.
+                </MudText>
+            }
+
+            @* 불량 *@
+            <MudPaper Outlined="true" Class="pa-4 mb-3">
+                <div class="spc-ctqhead">
+                    <div><strong class="spc-ctqhead__code">Defects</strong> <span class="spc-muted">Tap to add one. Count the parts you rejected since the last check.</span></div>
+                    <div class="spc-ctqhead__spec"><span>Total <b>@_defects.Values.Sum()</b></span></div>
+                </div>
+                <div class="spc-defgrid">
+                    @foreach (var d in _snapshot?.DefectCodes ?? [])
+                    {
+                        var qty = _defects.GetValueOrDefault(d.DefectCode);
+                        <div class="@($"spc-defbtn{(qty > 0 ? " is-on" : "")}")">
+                            <button type="button" class="spc-defbtn__main" @onclick="() => AddDefect(d.DefectCode, 1)">
+                                <span class="spc-swatch" style="@($"background:{d.ColorHex ?? "#888"}")"></span>
+                                <span class="spc-defbtn__code">@d.DefectCode</span>
+                                <span class="spc-defbtn__name">@d.NameEn<small>@d.NameKo</small></span>
+                                @if (qty > 0) { <span class="spc-defbtn__qty">@qty</span> }
+                            </button>
+                            @if (qty > 0)
+                            {
+                                <button type="button" class="spc-defbtn__minus" @onclick="() => AddDefect(d.DefectCode, -1)" aria-label="@($"Remove one {d.DefectCode}")">−</button>
+                            }
+                        </div>
+                    }
+                </div>
+                @foreach (var d in (_snapshot?.DefectCodes ?? []).Where(d => d.RequiresReason && _defects.GetValueOrDefault(d.DefectCode) > 0))
+                {
+                    <MudTextField T="string" Value="_reasons.GetValueOrDefault(d.DefectCode)" ValueChanged="v => _reasons[d.DefectCode] = v" Immediate="true"
+                                  Label="@($"{d.DefectCode} · {d.NameEn} — what did you see?")" Placeholder="e.g. Clip tower whitening" Variant="Variant.Outlined" Class="mt-3"
+                                  Error="@((_reasons.GetValueOrDefault(d.DefectCode)?.Trim().Length ?? 0) < 3)" ErrorText="At least 3 characters" />
+                }
+            </MudPaper>
+
+            <MudTextField @bind-Value="_note" Label="Note (optional)" Placeholder="Anything the next shift should know" Variant="Variant.Outlined" Lines="2" Class="mb-16" />
+
+            <div class="spc-savebar">
+                <div class="spc-savebar__summary">
+                    <span><b>@FilledCount</b> / @RequiredCount values</span>
+                    <span><b>@_defects.Values.Sum()</b> defects</span>
+                    @if (OutOfSpecKeysAll().Any()) { <span class="spc-tag spc-tag--critical">@OutOfSpecKeysAll().Count() out of spec</span> }
+                    @if (Problem is { } p) { <span class="spc-savebar__why">@p</span> }
+                </div>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" StartIcon="@Icons.Material.Filled.Save"
+                           OnClick="SaveAsync" Disabled="@(_busy || Problem is not null)" Class="spc-savebar__btn">Save inspection</MudButton>
+            </div>
+        }
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "qr")] public string? Qr { get; set; }
+
+    private MasterSnapshot? _snapshot;
+    private ShiftNow? _shift;
+    private IReadOnlyList<InspectionSummaryDto> _recent = [];
+    private List<InspectionSummaryDto> _mine = [];
+    private ScanResponse? _scan;
+    private RunningPartDto? _run;
+    private PartDto? _part;
+    private IReadOnlyList<CtqDto> _ctqs = [];
+    private int _cavityCount = 1;
+    private string _type = ProductionTypes.Mass;
+    private string? _mold;
+    private string? _note;
+    private readonly Dictionary<(int, int?, int), string> _values = [];
+    private readonly HashSet<(int, int?, int)> _confirmed = [];
+    private readonly Dictionary<string, int> _defects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> _reasons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(int, int?), ChartResponse> _trends = [];
+    private Guid _clientGuid = Guid.NewGuid();
+    private InspectionSubmitResponse? _saved;
+    private string? _scanText;
+    private ElementReference _scanInput;
+    private bool _busy;
+    private bool _focusScan;
+    private string? _error;
+    private Timer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn || !Session.IsInspector)
+            return;
+        await LoadBoardAsync();
+        if (!string.IsNullOrWhiteSpace(Qr))
+            await OpenMachineAsync(Qr);
+        _timer = new Timer(_ => InvokeAsync(async () => { if (_scan is null) { await LoadRecentAsync(); StateHasChanged(); } }), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
+        Live.Changed += OnLive;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 스캐너(키보드 입력)가 바로 받도록 설비 선택 화면에서는 입력칸에 초점
+        if (_focusScan || (firstRender && _scan is null && _snapshot is not null))
+        {
+            _focusScan = false;
+            try { await _scanInput.FocusAsync(); } catch (Exception) { }
+        }
+    }
+
+    private async Task LoadBoardAsync()
+    {
+        try
+        {
+            _snapshot = await Data.GetSnapshotAsync();
+            await LoadRecentAsync();
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task LoadRecentAsync()
+    {
+        try
+        {
+            _recent = await Data.GetInspectionsAsync(null, false, null, 200);
+            var mine = await Data.GetInspectionsAsync(null, true, null, 30);
+            _shift = _scan?.Shift ?? _shift;
+            var today = DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).Date);
+            _mine = mine.Where(i => SpcFormat.Local(i.InspectedAt).Date >= today.AddDays(-1).ToDateTime(TimeOnly.MinValue)).Take(12).ToList();
+        }
+        catch (SpcDataException)
+        {
+        }
+    }
+
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind == LiveUpdateKind.Inspection && _scan is null)
+            _ = InvokeAsync(async () => { await LoadRecentAsync(); StateHasChanged(); });
+    }
+
+    // ---------------------------------------------------------------- 설비 선택
+
+    private IReadOnlyList<RunningPartDto> RunsOf(int machineId)
+        => _snapshot?.Runs.FirstOrDefault(r => r.MachineId == machineId)?.RunningParts ?? [];
+
+    private sealed record DueInfo(string State, string Text);
+
+    /// <summary>태블릿 CTQ 의 검사 주기(없으면 120분) 대비 마지막 태블릿·웹 입력 경과</summary>
+    private DueInfo Due(MachineDto m, IReadOnlyList<RunningPartDto> runs)
+    {
+        if (runs.Count == 0)
+            return new("idle", "Not running");
+        var interval = runs.SelectMany(r => r.Ctqs).Where(c => c.DataSource != "MES").Select(c => c.SampleIntervalMin ?? 120).DefaultIfEmpty(120).Min();
+        var last = _recent.Where(i => i.MachineCode == m.MachineCode && i.Source is not "MES" && !i.IsVoided).Select(i => (DateTimeOffset?)i.InspectedAt).FirstOrDefault();
+        if (last is null)
+            return new("due", "Due now");
+        var age = DateTimeOffset.UtcNow - last.Value;
+        var left = TimeSpan.FromMinutes(interval) - age;
+        if (left <= TimeSpan.Zero)
+            return new("due", $"Due · {Mins(-left)} late");
+        if (left <= TimeSpan.FromMinutes(Math.Max(15, interval * 0.2)))
+            return new("soon", $"Due in {Mins(left)}");
+        return new("ok", $"Checked {SpcFormat.Ago(last)}");
+    }
+
+    private static string Mins(TimeSpan t) => t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes} min" : $"{(int)t.TotalHours} h {t.Minutes} min";
+
+    private async Task ScanKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key is not ("Enter" or "NumpadEnter") || string.IsNullOrWhiteSpace(_scanText))
+            return;
+        var text = _scanText.Trim();
+        _scanText = null;
+        // QR 그대로(SEAU:M:...) 또는 설비 코드만 입력
+        var machine = _snapshot?.Machines.FirstOrDefault(m => string.Equals(m.QrCode, text, StringComparison.OrdinalIgnoreCase)
+                                                          || string.Equals(m.MachineCode, text, StringComparison.OrdinalIgnoreCase));
+        await OpenMachineAsync(machine?.QrCode ?? text);
+    }
+
+    private async Task OpenMachineAsync(string qr)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var scan = await Data.ScanAsync(qr);
+            ResetForm();
+            _scan = scan;
+            _shift = scan.Shift;
+            if (scan.RunningParts.Count >= 1)
+                await ChooseRunAsync(scan.RunningParts[0]);
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Status == 404 ? $"No active machine for \"{qr}\". Check the label or pick the machine below." : ex.Message;
+            _focusScan = true;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void NextMachine()
+    {
+        _scan = null;
+        _saved = null;
+        _error = null;
+        ResetForm();
+        _focusScan = true;
+        _ = InvokeAsync(async () => { await LoadBoardAsync(); StateHasChanged(); });
+    }
+
+    private async Task SameMachineAsync()
+    {
+        var qr = _scan!.Machine.QrCode;
+        _saved = null;
+        await OpenMachineAsync(qr);
+    }
+
+    private void ResetForm()
+    {
+        _run = null;
+        _part = null;
+        _ctqs = [];
+        _cavityCount = 1;
+        _type = ProductionTypes.Mass;
+        _mold = null;
+        _note = null;
+        _values.Clear();
+        _confirmed.Clear();
+        _defects.Clear();
+        _reasons.Clear();
+        _trends.Clear();
+        _clientGuid = Guid.NewGuid();
+    }
+
+    // ---------------------------------------------------------------- 품번
+
+    private async Task ChooseRunAsync(RunningPartDto run)
+    {
+        if (_run?.RunId == run.RunId)
+            return;
+        _values.Clear();
+        _confirmed.Clear();
+        _run = run;
+        _part = run.Part;
+        _ctqs = run.Ctqs;
+        _mold = run.MoldCode;
+        _cavityCount = Math.Max(1, run.CavityCount ?? 1);
+        await LoadTrendsAsync();
+    }
+
+    private async Task<IEnumerable<PartDto>> SearchPartsAsync(string? q, CancellationToken ct)
+    {
+        try { return await Data.SearchPartsAsync(q, ct); }
+        catch (SpcDataException) { return []; }
+    }
+
+    private async Task ChoosePartAsync(PartDto? part)
+    {
+        if (part is null)
+            return;
+        try
+        {
+            _part = part;
+            _ctqs = await Data.GetPartCtqsAsync(part.PartId);
+            _cavityCount = 1;
+            await LoadTrendsAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private void ClearPart()
+    {
+        _part = null;
+        _ctqs = [];
+        _values.Clear();
+        _confirmed.Clear();
+        _trends.Clear();
+    }
+
+    /// <summary>각 CTQ(캐비티) 스트림의 최근 부분군 + 승인 관리한계 → 입력 중인 X̄ 가 어디에 찍힐지 미리 보여 준다</summary>
+    private async Task LoadTrendsAsync()
+    {
+        _trends.Clear();
+        if (_scan is null)
+            return;
+        var from = DateTimeOffset.UtcNow.AddDays(-2);
+        foreach (var c in _ctqs.Where(c => c.DataSource != "MES"))
+        {
+            foreach (var cav in Cavities(c))
+            {
+                try { _trends[(c.CtqId, cav)] = await Data.GetChartAsync(c.CtqId, _scan.Machine.MachineId, cav, from, null); }
+                catch (SpcDataException) { }
+            }
+        }
+    }
+
+    private IReadOnlyList<ChartPointDto> TrendOf(int ctqId, int? cav)
+        => _trends.TryGetValue((ctqId, cav), out var t) ? t.Points.TakeLast(12).ToList() : [];
+
+    private ControlLimitDto? LimitsOf(int ctqId, int? cav) => _trends.TryGetValue((ctqId, cav), out var t) ? t.Limits : null;
+
+    // ---------------------------------------------------------------- 측정값
+
+    private IEnumerable<int?> Cavities(CtqDto c) => c.PerCavity ? Enumerable.Range(1, _cavityCount).Select(i => (int?)i) : [null];
+
+    private string? Text((int, int?, int) key) => _values.GetValueOrDefault(key);
+
+    private void SetText((int, int?, int) key, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            _values.Remove(key);
+        else
+            _values[key] = text.Trim();
+        _confirmed.Remove(key);
+    }
+
+    private decimal? Value((int, int?, int) key)
+        => _values.TryGetValue(key, out var s) && decimal.TryParse(s.Replace(',', '.'), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+
+    /// <summary>ok · warn(공차 바깥 20% 안쪽) · bad(규격 이탈) · invalid(숫자 아님) · empty</summary>
+    private string State(CtqDto c, (int, int?, int) key)
+    {
+        if (!_values.ContainsKey(key))
+            return "empty";
+        if (Value(key) is not { } v)
+            return "invalid";
+        if ((c.Lsl is { } l && v < l) || (c.Usl is { } u && v > u))
+            return "bad";
+        if (c.Lsl is { } lo && c.Usl is { } hi)
+        {
+            var margin = (hi - lo) * 0.1m;
+            if (v < lo + margin || v > hi - margin)
+                return "warn";
+        }
+        return "ok";
+    }
+
+    private string Deviation(CtqDto c, (int, int?, int) key)
+    {
+        if (Value(key) is not { } v || c.TargetValue is not { } t)
+            return "";
+        var d = v - t;
+        return (d >= 0 ? "+" : "−") + SpcFormat.Num(Math.Abs(d), c.DecimalPlaces);
+    }
+
+    private sealed record SubgroupStats(decimal Mean, decimal Range);
+
+    private SubgroupStats? Stats(CtqDto c, int? cav)
+    {
+        var vals = Enumerable.Range(1, c.SubgroupSize).Select(s => Value((c.CtqId, cav, s))).ToList();
+        if (vals.Any(v => v is null))
+            return null;
+        var xs = vals.Select(v => v!.Value).ToList();
+        return new(xs.Average(), xs.Max() - xs.Min());
+    }
+
+    private IEnumerable<(int, int?, int)> OutOfSpecKeys(CtqDto c)
+        => _values.Keys.Where(k => k.Item1 == c.CtqId && State(c, k) == "bad").OrderBy(k => k.Item2).ThenBy(k => k.Item3);
+
+    private IEnumerable<(int, int?, int)> OutOfSpecKeysAll() => _ctqs.SelectMany(OutOfSpecKeys);
+
+    private void ToggleConfirm((int, int?, int) key, bool on)
+    {
+        if (on) _confirmed.Add(key);
+        else _confirmed.Remove(key);
+    }
+
+    private IEnumerable<CtqDto> TabletCtqs => _ctqs.Where(c => c.DataSource != "MES");
+
+    private int RequiredCount => TabletCtqs.Sum(c => c.SubgroupSize * Cavities(c).Count());
+
+    private int FilledCount => _values.Count(kv => TabletCtqs.Any(c => c.CtqId == kv.Key.Item1));
+
+    private int? FirstMeasuredCtq => _saved is null ? null : TabletCtqs.FirstOrDefault(c => _values.Keys.Any(k => k.Item1 == c.CtqId))?.CtqId;
+
+    /// <summary>저장을 막는 이유 (없으면 null). 부분군은 시작했으면 n개를 다 채워야 한다</summary>
+    private string? Problem
+    {
+        get
+        {
+            if (_part is null)
+                return "Choose the part.";
+            foreach (var c in TabletCtqs)
+            {
+                foreach (var cav in Cavities(c))
+                {
+                    var keys = Enumerable.Range(1, c.SubgroupSize).Select(s => (c.CtqId, cav, s)).ToList();
+                    if (keys.Any(k => State(c, k) == "invalid"))
+                        return $"{c.CtqCode}: enter numbers only.";
+                    var filled = keys.Count(_values.ContainsKey);
+                    if (filled > 0 && filled < keys.Count)
+                        return $"{c.CtqCode}{(cav is null ? "" : $" cav {cav}")}: enter all {c.SubgroupSize} samples.";
+                }
+            }
+            if (OutOfSpecKeysAll().Any(k => !_confirmed.Contains(k)))
+                return "Re-measure and confirm the red values.";
+            foreach (var d in (_snapshot?.DefectCodes ?? []).Where(d => d.RequiresReason && _defects.GetValueOrDefault(d.DefectCode) > 0))
+                if ((_reasons.GetValueOrDefault(d.DefectCode)?.Trim().Length ?? 0) < 3)
+                    return $"Describe the {d.DefectCode} defect.";
+            if (FilledCount == 0 && _defects.Values.Sum() == 0)
+                return "Enter measurements or defects.";
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- 불량
+
+    private void AddDefect(string code, int delta)
+    {
+        var q = Math.Clamp(_defects.GetValueOrDefault(code) + delta, 0, 9999);
+        if (q == 0) _defects.Remove(code);
+        else _defects[code] = q;
+    }
+
+    // ---------------------------------------------------------------- 저장
+
+    private async Task SaveAsync()
+    {
+        if (Problem is not null || _scan is null || _part is null)
+            return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var measurements = _values.Keys
+                .Where(k => TabletCtqs.Any(c => c.CtqId == k.Item1))
+                .OrderBy(k => k.Item1).ThenBy(k => k.Item2).ThenBy(k => k.Item3)
+                .Select(k => new MeasurementInput(k.Item1, k.Item3, k.Item2, Value(k)!.Value, _confirmed.Contains(k)))
+                .ToList();
+            var defects = _defects.Where(kv => kv.Value > 0)
+                .Select(kv => new DefectInput(kv.Key, kv.Value, null, _reasons.GetValueOrDefault(kv.Key)))
+                .ToList();
+            _saved = await Data.SubmitInspectionAsync(new InspectionSubmitRequest(
+                _clientGuid, _scan.Machine.MachineId, _part.PartId, _type, DateTimeOffset.UtcNow, _mold, _note, false, measurements, defects));
+        }
+        catch (SpcDataException ex)
+        {
+            // 같은 ClientGuid 로 다시 눌러도 중복 저장되지 않는다
+            _error = ex.Message;
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string AlarmName(string rule) => rule switch
+    {
+        "OUT_OF_SPEC" => "out of spec",
+        "OUT_OF_CONTROL" => "out of control",
+        "RUN_RULE" => "trend rule",
+        "DEFECT_SURGE" => "defect surge",
+        _ => rule.Replace('_', ' ').ToLowerInvariant(),
+    };
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        Live.Changed -= OnLive;
+    }
+}

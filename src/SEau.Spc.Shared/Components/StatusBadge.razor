@@ -1,0 +1,12 @@
+@* 신호등 표시: 색만으로 구분하지 않도록 아이콘 + 글자를 같이 쓴다 (FR-DB-05) *@
+<MudChip T="string" Size="@Size" Variant="Variant.Text" Color="SpcFormat.StatusColor(Status)" Icon="@SpcFormat.StatusIcon(Status)"
+         Class="ma-0 spc-badge">@(Text ?? SpcFormat.StatusText(Status))</MudChip>
+
+@code {
+    /// <summary>GOOD / WARNING / CRITICAL / UNKNOWN</summary>
+    [Parameter, EditorRequired] public string Status { get; set; } = "UNKNOWN";
+
+    [Parameter] public string? Text { get; set; }
+
+    [Parameter] public Size Size { get; set; } = Size.Small;
+}

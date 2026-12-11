@@ -1,0 +1,262 @@
+﻿@page "/defect-codes"
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+
+<PageTitle>Defect codes · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* W-10 부적합 코드 (FR-MD-04·05): 코드표 + 최근 30일 사용량, AA(기타) 사유 → 새 코드 승격, 개정 이력 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Defect codes</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+            <MudSwitch T="bool" @bind-Value="_showInactive" Color="Color.Primary" Label="Show retired" />
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="() => NewCode(null)" Disabled="!Session.IsManager">New code</MudButton>
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudGrid Spacing="3">
+        <MudItem xs="12" lg="7">
+            <MudTable T="DefectCodeAdminDto" Items="Visible" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                      OnRowClick="args => OpenCode(args.Item!)" RowClassFunc="RowClass" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh Style="width:64px">Code</MudTh>
+                    <MudTh>Name</MudTh>
+                    <MudTh Style="text-align:right;white-space:nowrap">Last 30 days</MudTh>
+                    <MudTh Style="width:30%"></MudTh>
+                    <MudTh>Since</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Code" Style="white-space:nowrap">
+                        <span class="spc-swatch" style="@($"background:{context.ColorHex ?? "transparent"}")"></span>
+                        <strong class="ml-1">@context.DefectCode</strong>
+                    </MudTd>
+                    <MudTd DataLabel="Name">
+                        @context.NameEn <span class="spc-muted spc-small">@context.NameKo</span>
+                        @if (context.RequiresReason) { <span class="spc-tag ml-1">Reason required</span> }
+                        @if (context.PromotedFromReason is not null) { <span class="spc-tag ml-1" title="@context.PromotedFromReason">Promoted from AA</span> }
+                        @if (!context.IsActive) { <span class="spc-tag ml-1">Retired</span> }
+                    </MudTd>
+                    <MudTd DataLabel="Last 30 days" Style="text-align:right">@SpcFormat.Count(context.Last30Days)</MudTd>
+                    <MudTd>
+                        <div class="spc-usebar"><div style="@($"width:{Pct(context.Last30Days)}%")"></div></div>
+                    </MudTd>
+                    <MudTd DataLabel="Since" Style="white-space:nowrap">@context.IntroducedRevision</MudTd>
+                </RowTemplate>
+            </MudTable>
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-1">
+                Tablet buttons follow the order column. Codes are never deleted — retire a code to hide it from tablets while keeping history.
+            </MudText>
+        </MudItem>
+
+        <MudItem xs="12" lg="5">
+            @if (_f is not null)
+            {
+                <MudPaper Outlined="true" Class="pa-5 mb-3">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                        <MudText Typo="Typo.h6" Style="font-weight:700">@(_f.IsNew ? "New defect code" : $"Code {_f.DefectCode}")</MudText>
+                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _f = null" aria-label="Close" />
+                    </MudStack>
+                    @if (_f.PromotedFromReason is not null)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Text" Class="px-0">Promoting the "Other" reason “@_f.PromotedFromReason”. Inspectors will see a new button; past AA entries stay as they are.</MudAlert>
+                    }
+                    <MudGrid Spacing="2" Class="mt-1">
+                        <MudItem xs="3"><MudTextField @bind-Value="_f.DefectCode" Label="Code" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="@(!_f.IsNew || RO)" /></MudItem>
+                        <MudItem xs="9"><MudTextField @bind-Value="_f.NameEn" Label="Name (English)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                        <MudItem xs="6"><MudTextField @bind-Value="_f.NameKo" Label="Name (Korean)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                        <MudItem xs="3"><MudNumericField T="int" @bind-Value="_f.DisplayOrder" Label="Order" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                        <MudItem xs="3"><MudColorPicker @bind-Text="_f.ColorHex" Label="Colour" Variant="Variant.Outlined" Margin="Margin.Dense" ShowAlpha="false" ColorPickerView="ColorPickerView.Palette" ReadOnly="RO" /></MudItem>
+                        @if (_f.IsNew)
+                        {
+                            <MudItem xs="4"><MudTextField @bind-Value="_f.RevisionNo" Label="Code table revision" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                            <MudItem xs="8"><MudTextField @bind-Value="_f.RevisionSummary" Label="Revision summary" Placeholder="@($"Added {_f.DefectCode} ({_f.NameEn})")" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                        }
+                        else
+                        {
+                            <MudItem xs="12"><MudSwitch T="bool" @bind-Value="_f.IsActive" Color="Color.Primary" Label="Active (shown on tablets)" ReadOnly="@(RO || _f.RequiresReason)" /></MudItem>
+                        }
+                    </MudGrid>
+                    @if (Session.IsManager)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="SaveAsync" Disabled="_busy">@(_f.IsNew ? "Add code" : "Save")</MudButton>
+                    }
+                </MudPaper>
+            }
+
+            <Panel Title="Other (AA) reasons — last 90 days" Subtitle="Reasons typed by inspectors. Repeated ones are candidates for a new code.">
+                @if (_reasons.Count == 0)
+                {
+                    <div class="spc-empty">No AA entries.</div>
+                }
+                else
+                {
+                    <table class="spc-table spc-table--compact">
+                        <thead><tr><th>Reason</th><th class="num">Entries</th><th class="num">Qty</th><th class="num">Machines</th><th>Last</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var r in _reasons)
+                            {
+                                <tr>
+                                    <td>@r.Reason</td>
+                                    <td class="num">@r.Entries</td>
+                                    <td class="num">@r.Quantity</td>
+                                    <td class="num">@r.Machines</td>
+                                    <td style="white-space:nowrap">@SpcFormat.Ago(r.LastSeenAt)</td>
+                                    <td>
+                                        @if (r.Entries >= PromoteHint && Session.IsManager)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" OnClick="() => NewCode(r)">Promote</MudButton>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </Panel>
+
+            <Panel Title="Code table revisions" Class="mt-3">
+                <table class="spc-table spc-table--compact">
+                    <thead><tr><th>Revision</th><th>Effective</th><th class="num">New codes</th><th>Summary</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in _revisions)
+                        {
+                            <tr>
+                                <td style="white-space:nowrap"><strong>@r.RevisionNo</strong></td>
+                                <td style="white-space:nowrap">@SpcFormat.Date(r.EffectiveDate)</td>
+                                <td class="num">@r.CodeCount</td>
+                                <td>@r.Summary <span class="spc-muted spc-small">@(r.ApprovedByName is null ? "" : $"· {r.ApprovedByName}")</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </Panel>
+        </MudItem>
+    </MudGrid>
+</RequireSignIn>
+
+@code {
+    private const int PromoteHint = 5;
+
+    private sealed class CodeForm
+    {
+        public bool IsNew { get; set; }
+        public string? DefectCode { get; set; }
+        public string? NameEn { get; set; }
+        public string? NameKo { get; set; }
+        public int DisplayOrder { get; set; }
+        public string? ColorHex { get; set; }
+        public bool IsActive { get; set; } = true;
+        public bool RequiresReason { get; set; }
+        public string? RevisionNo { get; set; }
+        public string? RevisionSummary { get; set; }
+        public string? PromotedFromReason { get; set; }
+    }
+
+    private IReadOnlyList<DefectCodeAdminDto> _codes = [];
+    private IReadOnlyList<ReasonCandidateDto> _reasons = [];
+    private IReadOnlyList<DefectRevisionDto> _revisions = [];
+    private CodeForm? _f;
+    private bool _showInactive;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+
+    private bool RO => !Session.IsManager;
+
+    private IEnumerable<DefectCodeAdminDto> Visible => _codes.Where(c => _showInactive || c.IsActive);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        if (!Session.IsManager)
+        {
+            _error = "Master data is for QA managers and admins.";
+            _loading = false;
+            return;
+        }
+        try
+        {
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        _loading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        _codes = await Data.GetDefectCodesAdminAsync();
+        _reasons = await Data.GetOtherReasonsAsync();
+        _revisions = await Data.GetDefectRevisionsAsync();
+    }
+
+    private double Pct(int qty)
+    {
+        var max = _codes.Count == 0 ? 0 : _codes.Max(c => c.Last30Days);
+        return max == 0 ? 0 : Math.Round(100.0 * qty / max, 1);
+    }
+
+    private void OpenCode(DefectCodeAdminDto c) => _f = new CodeForm
+    {
+        DefectCode = c.DefectCode, NameEn = c.NameEn, NameKo = c.NameKo, DisplayOrder = c.DisplayOrder, ColorHex = c.ColorHex,
+        IsActive = c.IsActive, RequiresReason = c.RequiresReason,
+    };
+
+    /// <summary>새 코드: 다음 빈 코드(AB, AC …)와 다음 개정 번호를 제안한다. 승격이면 사유를 이름으로</summary>
+    private void NewCode(ReasonCandidateDto? from)
+    {
+        var used = _codes.Select(c => c.DefectCode).ToHashSet();
+        var next = Enumerable.Range(0, 26).Select(i => "A" + (char)('B' + i)).FirstOrDefault(c => !used.Contains(c)) ?? "";
+        var maxOrder = _codes.Where(c => !c.RequiresReason).Select(c => c.DisplayOrder).DefaultIfEmpty(0).Max();
+        _f = new CodeForm
+        {
+            IsNew = true, DefectCode = next, NameEn = from?.Reason, DisplayOrder = maxOrder + 1, RevisionNo = NextRevision(),
+            PromotedFromReason = from?.Reason,
+            RevisionSummary = from is null ? null : $"Promoted '{from.Reason}' from AA ({from.Entries} entries in 90 days)",
+        };
+    }
+
+    private string NextRevision()
+    {
+        var latest = _revisions.FirstOrDefault()?.RevisionNo ?? "Rev.01";
+        return int.TryParse(latest.Replace("Rev.", ""), out var n) ? $"Rev.{n + 1:00}" : latest + "a";
+    }
+
+    private Task SaveAsync() => RunAsync(async () =>
+    {
+        var f = _f!;
+        await Data.SaveDefectCodeAsync(new DefectCodeSaveRequest(f.IsNew, f.DefectCode ?? "", f.NameEn ?? "", f.NameKo, f.DisplayOrder,
+            string.IsNullOrWhiteSpace(f.ColorHex) ? null : f.ColorHex[..Math.Min(7, f.ColorHex.Length)], f.IsActive, f.RevisionNo, f.RevisionSummary, f.PromotedFromReason));
+        await LoadAsync();
+        _f = null;
+    }, _f?.IsNew == true ? "Code added. Tablets show it after their next sync." : "Code saved.");
+
+    private string RowClass(DefectCodeAdminDto c, int _) => "is-link" + (c.DefectCode == _f?.DefectCode && !_f.IsNew ? " is-selected" : "") + (c.IsActive ? "" : " is-inactive");
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

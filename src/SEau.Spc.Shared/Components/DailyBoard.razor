@@ -1,0 +1,367 @@
+@*
+  일 단위 5-Panel (W-01, FR-DB-01·02·05).
+  상단 KPI + ① 관리도 ② 불량유형 파레토 ③ 설비별 불량 TOP5 ④ Cpk ⑤ 알람.
+  - 검사 저장·알람 변경 신호가 오면 2초 뒤 다시 읽고, 신호가 없어도 60초마다 새로 읽는다
+  - TV 모드: 관리도 패널이 스트림을 TV_ROTATE_SEC 마다 순환, 큰 글씨, 클릭 동작 없음
+*@
+@implements IAsyncDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject NavigationManager Nav
+
+<div class="@(Tv ? "spc-board spc-board--tv" : "spc-board")">
+    <div class="spc-board__bar">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Class="flex-wrap">
+            <MudText Typo="@(Tv ? Typo.h4 : Typo.h5)" Style="font-weight:700">Daily 5-panel</MudText>
+            @if (_data is not null)
+            {
+                <MudText Typo="Typo.body1" Color="Color.Secondary">
+                    @SpcFormat.Date(_data.ProductionDate) · @(_line?.LineCode ?? "All lines")
+                </MudText>
+            }
+        </MudStack>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+            @if (!Tv)
+            {
+                <MudToggleGroup T="int?" Value="_lineId" ValueChanged="LineChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                    <MudToggleItem T="int?" Value="null" Text="All" />
+                    @foreach (var l in _lines)
+                    {
+                        <MudToggleItem T="int?" Value="l.LineId" Text="@l.LineCode" />
+                    }
+                </MudToggleGroup>
+                <MudDatePicker Date="_date" DateChanged="DateChangedAsync" Label="Production date" Variant="Variant.Outlined" Margin="Margin.Dense"
+                               DateFormat="yyyy-MM-dd" MaxDate="DateTime.Today.AddDays(1)" Style="width:170px" Editable="true" />
+                <MudTooltip Text="Refresh">
+                    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="() => LoadAsync(true)" Disabled="_loading" aria-label="Refresh" />
+                </MudTooltip>
+            }
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @if (_loading) { <span>Updating…</span> }
+                else if (_data is not null) { <span>Updated @SpcFormat.Local(_data.GeneratedAt).ToString("HH:mm:ss")</span> }
+            </MudText>
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">@_error</MudAlert>
+    }
+
+    @if (_data is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        var k = _data.Kpi;
+        <div class="spc-kpis">
+            <KpiTile Label="Defects today" Value="@SpcFormat.Count(k.DefectQty)" Icon="@Icons.Material.Filled.ReportProblem"
+                     Caption="@($"{SpcFormat.Count(k.InspectionCount)} inspections")" />
+            <KpiTile Label="Active machines" Value="@SpcFormat.Count(k.ActiveMachines)" Icon="@Icons.Material.Filled.PrecisionManufacturing"
+                     Caption="with an inspection today" />
+            <KpiTile Label="Out-of-control today" Value="@SpcFormat.Count(k.OutOfControlAlarms)" Icon="@Icons.Material.Filled.ShowChart"
+                     Status="@(k.OutOfControlAlarms > 0 ? "CRITICAL" : "GOOD")" Caption="control-limit alarms" />
+            <KpiTile Label="Open alarms" Value="@SpcFormat.Count(k.OpenAlarms)" Icon="@Icons.Material.Filled.NotificationsActive"
+                     Status="@(k.CriticalOpenAlarms > 0 ? "CRITICAL" : k.OpenAlarms > 0 ? "WARNING" : "GOOD")"
+                     Caption="@($"{k.CriticalOpenAlarms} critical")" />
+            <KpiTile Label="Cpk below target" Value="@SpcFormat.Count(_data.Cpk.Count(c => c.Status == "CRITICAL"))" Icon="@Icons.Material.Filled.Insights"
+                     Status="@(_data.Cpk.Any(c => c.Status == "CRITICAL") ? "CRITICAL" : _data.Cpk.Any(c => c.Status == "WARNING") ? "WARNING" : "GOOD")"
+                     Caption="@($"of {_data.Cpk.Count} streams, last 30 days")" />
+        </div>
+
+        <div class="spc-board__grid">
+            <Panel Number="1" Title="@ChartTitle" Subtitle="@ChartSubtitle" Class="spc-board__chart">
+                <Actions>
+                    @if (_data.Streams.Count > 0)
+                    {
+                        @if (Tv)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">@(_streamIndex + 1) / @_data.Streams.Count</MudText>
+                        }
+                        else
+                        {
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveStreamAsync(-1)" aria-label="Previous stream" />
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@(_streamIndex + 1) / @_data.Streams.Count</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveStreamAsync(1)" aria-label="Next stream" />
+                                <MudTooltip Text="Open control chart">
+                                    <MudIconButton Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" Href="@ChartHref" aria-label="Open control chart" />
+                                </MudTooltip>
+                            </MudStack>
+                        }
+                    }
+                </Actions>
+                <ChildContent>
+                    @if (_data.Streams.Count == 0)
+                    {
+                        <div class="spc-empty">No mass-production measurements in the last 30 days.</div>
+                    }
+                    else if (_chart is null)
+                    {
+                        <MudProgressLinear Indeterminate="true" />
+                    }
+                    else
+                    {
+                        var names = SpcFormat.ChartAxisNames(_chart.Ctq.ChartType);
+                        var pts = _chart.Points.TakeLast(Tv ? 40 : 50).ToList();
+                        <ControlChart Points="pts" Limits="_chart.Limits" Lsl="_chart.Ctq.Lsl" Usl="_chart.Ctq.Usl" ShowSpec="false"
+                                      Events="_chart.Events" Height="@(Tv ? 300 : 250)" Decimals="_chart.Ctq.DecimalPlaces + 1"
+                                      AxisName="@names.X" Unit="@_chart.Ctq.Unit" />
+                        <ControlChart Points="pts" Mode="ControlChart.Pane.Dispersion" Limits="_chart.Limits" Height="@(Tv ? 150 : 130)"
+                                      Decimals="_chart.Ctq.DecimalPlaces + 1" AxisName="@names.Dispersion" Unit="@_chart.Ctq.Unit" />
+                        @if (_chart.Limits is null)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Warning">No approved control limits — points are not judged yet.</MudText>
+                        }
+                    }
+                </ChildContent>
+            </Panel>
+
+            <Panel Number="5" Title="Alarms" Subtitle="Open first, newest on top" Class="spc-board__alarms">
+                <Actions>
+                    @if (!Tv)
+                    {
+                        <MudButton Size="Size.Small" Href="alarms" EndIcon="@Icons.Material.Filled.ChevronRight">All</MudButton>
+                    }
+                </Actions>
+                <ChildContent>
+                    @if (_data.Alarms.Count == 0)
+                    {
+                        <div class="spc-empty">No alarms.</div>
+                    }
+                    <div class="spc-alarmlist">
+                        @foreach (var a in _data.Alarms.Take(Tv ? 8 : 15))
+                        {
+                            <a class="@($"spc-alarmlist__item spc-alarmlist__item--{a.Severity.ToLowerInvariant()} {(a.Status == AlarmStatuses.Closed ? "is-closed" : "")}")"
+                               href="@(Tv ? null : $"alarms/{a.AlarmId}")">
+                                <MudIcon Icon="@SpcFormat.SeverityIcon(a.Severity)" Color="SpcFormat.SeverityColor(a.Severity)" Size="Size.Small" />
+                                <div class="spc-alarmlist__text">
+                                    <div class="spc-alarmlist__title">@a.RuleName · @(a.MachineCode ?? a.LineCode)</div>
+                                    <div class="spc-alarmlist__msg">@a.Message</div>
+                                </div>
+                                <div class="spc-alarmlist__meta">
+                                    <span>@SpcFormat.Time(a.OccurredAt)</span>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="SpcFormat.AlarmStatusColor(a.Status)" Class="ma-0">@SpcFormat.AlarmStatusText(a.Status)</MudChip>
+                                </div>
+                            </a>
+                        }
+                    </div>
+                </ChildContent>
+            </Panel>
+
+            <Panel Number="2" Title="Defects by type" Subtitle="Pareto, today">
+                <BarList Items="@(_data.DefectPareto.Take(Tv ? 7 : 10).ToList())" />
+            </Panel>
+
+            <Panel Number="3" Title="Top 5 machines" Subtitle="Defect quantity, today">
+                <BarList Items="_data.TopMachines" ShowKey="false" ShowCumulative="false" />
+            </Panel>
+
+            <Panel Number="4" Title="Cpk" Subtitle="@($"Last 30 days · target {SpcFormat.Ratio(_data.CpkTarget)}")">
+                @if (_data.Cpk.Count == 0)
+                {
+                    <div class="spc-empty">No streams.</div>
+                }
+                else
+                {
+                    <table class="spc-table spc-table--compact">
+                        <thead><tr><th>Machine · CTQ</th><th class="num">Cpk</th><th>Status</th></tr></thead>
+                        <tbody>
+                            @foreach (var c in _data.Cpk.Take(Tv ? 7 : 12))
+                            {
+                                <tr class="@(Tv ? "" : "is-link")" @onclick="() => OpenCapability(c)" title="@($"{c.MachineCode} · {c.PartNo} · {c.CtqCode} · {c.SubgroupCount} subgroups")">
+                                    <td style="white-space:nowrap"><strong>@c.MachineCode</strong> · @c.CtqCode</td>
+                                    <td class="num"><strong>@SpcFormat.Ratio(c.Cpk)</strong></td>
+                                    <td style="white-space:nowrap"><StatusBadge Status="@c.Status" /></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </Panel>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public bool Tv { get; set; }
+
+    /// <summary>처음 보여 줄 라인 코드 (예: S1). 비우면 전체</summary>
+    [Parameter] public string? LineCode { get; set; }
+
+    private IReadOnlyList<LineDto> _lines = [];
+    private int? _lineId;
+    private LineDto? _line;
+    private DateTime? _date;
+    private DailyDashboardDto? _data;
+    private ChartResponse? _chart;
+    private int _streamIndex;
+    private string? _error;
+    private bool _loading;
+
+    private PeriodicTimer? _refreshTimer;
+    private PeriodicTimer? _rotateTimer;
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _debounce;
+
+    private StreamDto? CurrentStream => _data is { Streams.Count: > 0 } d ? d.Streams[Math.Clamp(_streamIndex, 0, d.Streams.Count - 1)] : null;
+
+    private string ChartTitle => CurrentStream is { } s ? $"{s.MachineCode} · {s.CtqName}" : "Control chart";
+
+    private string? ChartSubtitle => CurrentStream is { } s && _chart is not null
+        ? $"{s.PartNo} · {SpcFormat.ChartTypeName(s.ChartType)} · last {Math.Min(_chart.Points.Count, Tv ? 40 : 50)} subgroups" : null;
+
+    private string ChartHref => CurrentStream is { } s ? $"charts?ctqId={s.CtqId}&machineId={s.MachineId}" : "charts";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _lines = await Data.GetLinesAsync(_cts.Token);
+            _line = _lines.FirstOrDefault(l => string.Equals(l.LineCode, LineCode, StringComparison.OrdinalIgnoreCase));
+            _lineId = _line?.LineId;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        await LoadAsync(true);
+        Live.Changed += OnLiveChanged;
+        _ = RefreshLoopAsync();
+        if (Tv)
+            _ = RotateLoopAsync();
+    }
+
+    private async Task LoadAsync(bool reloadChart)
+    {
+        _loading = true;
+        try
+        {
+            var previous = CurrentStream;
+            _data = await Data.GetDailyAsync(_date is null ? null : DateOnly.FromDateTime(_date.Value), _lineId, _cts.Token);
+            // 같은 스트림을 계속 보여 준다 (목록 순서가 바뀌어도). 관리도는 새 점이 들어왔을 수 있으니 항상 다시 읽는다
+            var keep = previous is null ? -1 : _data.Streams.ToList().FindIndex(s => s.CtqId == previous.CtqId && s.MachineId == previous.MachineId);
+            _streamIndex = keep >= 0 ? keep : 0;
+            _error = null;
+            if (reloadChart || keep < 0)
+                _chart = null;
+            await LoadChartAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadChartAsync()
+    {
+        if (CurrentStream is not { } s)
+        {
+            _chart = null;
+            return;
+        }
+        try
+        {
+            _chart = await Data.GetChartAsync(s.CtqId, s.MachineId, null, null, null, _cts.Token);
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task MoveStreamAsync(int delta)
+    {
+        if (_data is not { Streams.Count: > 0 } d)
+            return;
+        _streamIndex = (_streamIndex + delta + d.Streams.Count) % d.Streams.Count;
+        _chart = null;
+        await LoadChartAsync();
+    }
+
+    private async Task LineChangedAsync(int? lineId)
+    {
+        _lineId = lineId;
+        _line = _lines.FirstOrDefault(l => l.LineId == lineId);
+        _streamIndex = 0;
+        _chart = null;
+        await LoadAsync(true);
+    }
+
+    private async Task DateChangedAsync(DateTime? date)
+    {
+        _date = date;
+        await LoadAsync(true);
+    }
+
+    private void OpenCapability(CpkRowDto c)
+    {
+        if (!Tv)
+            Nav.NavigateTo($"capability?ctqId={c.CtqId}&machineId={c.MachineId}");
+    }
+
+    private void OnLiveChanged(LiveUpdateKind kind)
+    {
+        // 저장이 몰려도 한 번만 다시 읽도록 2초 모은다
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _debounce, cts)?.Cancel();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
+                await LoadAsync(false);
+                StateHasChanged();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        _refreshTimer = new PeriodicTimer(TimeSpan.FromSeconds(60));
+        try
+        {
+            while (await _refreshTimer.WaitForNextTickAsync(_cts.Token))
+                await InvokeAsync(async () => { await LoadAsync(false); StateHasChanged(); });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RotateLoopAsync()
+    {
+        var seconds = Math.Clamp(_data?.TvRotateSeconds ?? 30, 10, 600);
+        _rotateTimer = new PeriodicTimer(TimeSpan.FromSeconds(seconds));
+        try
+        {
+            while (await _rotateTimer.WaitForNextTickAsync(_cts.Token))
+                await InvokeAsync(async () => { await MoveStreamAsync(1); StateHasChanged(); });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Live.Changed -= OnLiveChanged;
+        _cts.Cancel();
+        _debounce?.Cancel();
+        _refreshTimer?.Dispose();
+        _rotateTimer?.Dispose();
+        _cts.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

@@ -1,0 +1,139 @@
+﻿@page "/alarms"
+@implements IDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject NavigationManager Nav
+
+<PageTitle>Alarms · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 알람 이력 (W-07, FR-AL-02·05): 룰별 목록, 확인·종결 상태, 상세로 이동 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Alarms</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+            <MudToggleGroup T="string" Value="_status" ValueChanged="StatusChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="string" Value="@("ACTIVE")" Text="Open + ack" />
+                <MudToggleItem T="string" Value="@AlarmStatuses.Open" Text="Open" />
+                <MudToggleItem T="string" Value="@AlarmStatuses.Ack" Text="Acknowledged" />
+                <MudToggleItem T="string" Value="@AlarmStatuses.Closed" Text="Closed" />
+                <MudToggleItem T="string" Value="@("ALL")" Text="All" />
+            </MudToggleGroup>
+            <MudSelect T="string" @bind-Value="_rule" Label="Rule" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" Style="width:220px" Clearable="true">
+                @foreach (var r in _ruleNames)
+                {
+                    <MudSelectItem T="string" Value="r.Key">@r.Value</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTextField T="string" @bind-Value="_search" Placeholder="Machine, part, CTQ" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Style="width:220px" Clearable="true" />
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudTable T="AlarmSummaryDto" Items="Filtered" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+              OnRowClick="OpenAlarm" RowClass="is-link" Breakpoint="Breakpoint.Sm">
+        <HeaderContent>
+            <MudTh>Severity</MudTh>
+            <MudTh><MudTableSortLabel T="AlarmSummaryDto" SortBy="a => a.OccurredAt" InitialDirection="SortDirection.Descending">Occurred</MudTableSortLabel></MudTh>
+            <MudTh>Rule</MudTh>
+            <MudTh>Machine</MudTh>
+            <MudTh>Part · CTQ</MudTh>
+            <MudTh>Message</MudTh>
+            <MudTh>Status</MudTh>
+            <MudTh>Assignee</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="Severity" Style="white-space:nowrap"><SeverityChip Severity="@context.Severity" /></MudTd>
+            <MudTd DataLabel="Occurred" Style="white-space:nowrap">@SpcFormat.Time(context.OccurredAt)</MudTd>
+            <MudTd DataLabel="Rule">@context.RuleName</MudTd>
+            <MudTd DataLabel="Machine" Style="white-space:nowrap">@(context.MachineCode ?? context.LineCode ?? "—")</MudTd>
+            <MudTd DataLabel="Part · CTQ" Style="white-space:nowrap">@string.Join(" · ", new[] { context.PartNo, context.CtqCode ?? context.DefectCode }.Where(x => x is not null))</MudTd>
+            <MudTd DataLabel="Message" Style="max-width:420px"><span class="spc-clamp2">@context.Message</span></MudTd>
+            <MudTd DataLabel="Status">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="SpcFormat.AlarmStatusColor(context.Status)" Class="ma-0">@SpcFormat.AlarmStatusText(context.Status)</MudChip>
+            </MudTd>
+            <MudTd DataLabel="Assignee">@(context.AssigneeName ?? "—")</MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText Class="pa-4" Color="Color.Secondary">No alarms match.</MudText>
+        </NoRecordsContent>
+        <PagerContent>
+            <MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" />
+        </PagerContent>
+    </MudTable>
+</RequireSignIn>
+
+@code {
+    [Inject] private UserSession Session { get; set; } = default!;
+
+    private static readonly Dictionary<string, string> _ruleNames = new()
+    {
+        [AlarmRules.OutOfControl] = "Outside control limits",
+        [AlarmRules.OutOfSpec] = "Outside specification",
+        [AlarmRules.RunRule] = "Run / trend rule",
+        [AlarmRules.DefectSurge] = "Defect surge",
+        [AlarmRules.CpkBelow] = "Cpk below target",
+        [AlarmRules.DefectRate] = "Defect rate over target",
+        [AlarmRules.InterfaceFail] = "Interface failure",
+    };
+
+    private IReadOnlyList<AlarmSummaryDto> _alarms = [];
+    private string _status = "ACTIVE";
+    private string? _rule;
+    private string? _search;
+    private bool _loading;
+    private string? _error;
+
+    private IEnumerable<AlarmSummaryDto> Filtered => _alarms
+        .Where(a => _status != "ACTIVE" || a.Status != AlarmStatuses.Closed)
+        .Where(a => _rule is null || a.RuleCode == _rule)
+        .Where(a => string.IsNullOrWhiteSpace(_search)
+                    || $"{a.MachineCode} {a.LineCode} {a.PartNo} {a.CtqCode} {a.DefectCode}".Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        Live.Changed += OnLive;
+        await LoadAsync();
+    }
+
+    private async Task StatusChangedAsync(string status)
+    {
+        _status = status;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var server = _status is "ACTIVE" or "ALL" ? null : _status;
+            _alarms = await Data.GetAlarmsAsync(server, null, 500);
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind == LiveUpdateKind.Alarm)
+            _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    private void OpenAlarm(TableRowClickEventArgs<AlarmSummaryDto> args) => Nav.NavigateTo("alarms/" + args.Item!.AlarmId);
+
+    public void Dispose() => Live.Changed -= OnLive;
+}

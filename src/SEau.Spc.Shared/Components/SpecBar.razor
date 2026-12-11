@@ -1,0 +1,22 @@
+@* CTQ 편집기의 규격 그림: LSL ─ 목표 ─ USL. 목표가 가운데가 아니면 한쪽으로 치우쳐 보인다 (편측 규격은 한쪽만) *@
+@if (Lsl is not null || Usl is not null)
+{
+    var lo = Lsl ?? (Target ?? Usl!.Value) - Math.Abs((Usl!.Value - (Target ?? Usl.Value))) - 1;
+    var hi = Usl ?? (Target ?? Lsl!.Value) + Math.Abs(((Target ?? Lsl!.Value) - Lsl.Value)) + 1;
+    var span = hi - lo;
+    var t = Target is { } tv && span > 0 ? (double)((tv - lo) / span) * 100 : 50;
+    <div class="spc-specbar" role="img" aria-label="@Aria">
+        <div class="spc-specbar__band" style="@($"left:{(Lsl is null ? 0 : 6)}%;right:{(Usl is null ? 0 : 6)}%")"></div>
+        @if (Lsl is not null) { <div class="spc-specbar__tick" style="left:6%"><span>LSL @Lsl.Value.ToString("0.###")</span></div> }
+        @if (Usl is not null) { <div class="spc-specbar__tick" style="left:94%"><span>USL @Usl.Value.ToString("0.###")</span></div> }
+        @if (Target is not null) { <div class="spc-specbar__target" style="@($"left:{(6 + t * 0.88).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}%")"><span>@Target.Value.ToString("0.###")</span></div> }
+    </div>
+}
+
+@code {
+    [Parameter] public decimal? Lsl { get; set; }
+    [Parameter] public decimal? Usl { get; set; }
+    [Parameter] public decimal? Target { get; set; }
+
+    private string Aria => $"Spec {Lsl?.ToString() ?? "none"} to {Usl?.ToString() ?? "none"}, target {Target?.ToString() ?? "none"}";
+}

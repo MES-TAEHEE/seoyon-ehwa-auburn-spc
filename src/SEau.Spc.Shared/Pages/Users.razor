@@ -1,0 +1,539 @@
+﻿@page "/users"
+@implements IDisposable
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject ILiveUpdates Live
+
+<PageTitle>Users &amp; devices · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* W-11 사용자·역할·알람 수신 그룹·태블릿 기기 (FR-AU-01·03, FR-AL-03, FR-TB-01). 조회는 관리자, 계정·기기 변경은 시스템 관리자 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Users &amp; devices</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+            @if (_tab == 0)
+            {
+                <MudTextField T="string" @bind-Value="_query" Immediate="true" DebounceInterval="200" Placeholder="Search name or employee no" Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search" Variant="Variant.Outlined" Margin="Margin.Dense" Style="width:260px" />
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="NewUser" Disabled="!IsAdmin">New user</MudButton>
+            }
+            else if (_tab == 1)
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="NewGroup" Disabled="!Session.IsManager">New group</MudButton>
+            }
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" PanelClass="pt-3">
+        @* ---------------------------------------------------------------- 사용자 *@
+        <MudTabPanel Text="@($"Users ({_users.Count(u => u.IsActive)})")">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_u is null ? 12 : 7)">
+                    <MudTable T="UserAdminDto" Items="FilteredUsers" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                              OnRowClick="args => OpenUser(args.Item!)" RowClassFunc="UserRowClass" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>Employee</MudTh>
+                            <MudTh>Roles</MudTh>
+                            <MudTh>Sign-in</MudTh>
+                            <MudTh>Last sign-in</MudTh>
+                            <MudTh>Last inspection</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Employee">
+                                <div><strong>@context.DisplayName</strong> <span class="spc-muted spc-small">@context.DisplayNameLocal</span></div>
+                                <div class="spc-muted spc-small">#@context.EmployeeNo@(context.Email is null ? "" : $" · {context.Email}")</div>
+                            </MudTd>
+                            <MudTd DataLabel="Roles">
+                                @foreach (var r in context.Roles) { <span class="spc-tag">@SpcFormat.RoleShort(r)</span> }
+                                @if (!context.IsActive) { <span class="spc-tag">Inactive</span> }
+                            </MudTd>
+                            <MudTd DataLabel="Sign-in" Style="white-space:nowrap">
+                                @if (context.PinLocked) { <span class="spc-tag spc-tag--critical">PIN locked</span> }
+                                else if (!context.HasPin) { <span class="spc-tag spc-tag--warning">No PIN</span> }
+                                else if (context.PinMustChange) { <span class="spc-tag">PIN reset</span> }
+                                else { <span class="spc-tag">PIN</span> }
+                                @if (context.Fingerprints > 0) { <span class="spc-tag">@context.Fingerprints finger@(context.Fingerprints == 1 ? "" : "s")</span> }
+                            </MudTd>
+                            <MudTd DataLabel="Last sign-in" Style="white-space:nowrap">@SpcFormat.Ago(context.LastLoginAt)</MudTd>
+                            <MudTd DataLabel="Last inspection" Style="white-space:nowrap">@(context.LastInspectionAt is null ? "—" : SpcFormat.Ago(context.LastInspectionAt))</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </MudItem>
+
+                @if (_u is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_u.UserId is null ? "New user" : _u.DisplayName)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _u = null" aria-label="Close" />
+                            </MudStack>
+                            @if (!IsAdmin)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">Only a system admin can change accounts and roles. You can reset or unlock PINs.</MudText>
+                            }
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="4"><MudTextField @bind-Value="_u.EmployeeNo" Label="Employee no" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!IsAdmin" /></MudItem>
+                                <MudItem xs="8"><MudTextField @bind-Value="_u.DisplayName" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!IsAdmin" /></MudItem>
+                                <MudItem xs="6"><MudTextField @bind-Value="_u.DisplayNameLocal" Label="Korean name" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!IsAdmin" /></MudItem>
+                                <MudItem xs="6">
+                                    <MudSelect T="string" @bind-Value="_u.PreferredLanguage" Label="Tablet language" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!IsAdmin">
+                                        <MudSelectItem T="string" Value="@("en")">English</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("ko")">한국어</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("es")">Español</MudSelectItem>
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="12"><MudTextField @bind-Value="_u.Email" Label="Email (alarm mail)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!IsAdmin" /></MudItem>
+                                <MudItem xs="12">
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">Roles</MudText>
+                                    <div class="spc-checks">
+                                        @foreach (var r in _roles)
+                                        {
+                                            <MudCheckBox T="bool" Value="_u.Roles.Contains(r.RoleCode)" ValueChanged="v => ToggleRole(r.RoleCode, v)" Label="@r.RoleName" Dense="true" ReadOnly="!IsAdmin" title="@r.Description" />
+                                        }
+                                    </div>
+                                </MudItem>
+                                @if (_u.UserId is null)
+                                {
+                                    <MudItem xs="6"><MudTextField @bind-Value="_u.InitialPin" Label="First PIN" InputType="InputType.Password" HelperText="4–8 digits, changed at first sign-in" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                                }
+                                else
+                                {
+                                    <MudItem xs="12"><MudSwitch T="bool" @bind-Value="_u.IsActive" Color="Color.Primary" Label="Active (can sign in)" ReadOnly="!IsAdmin" /></MudItem>
+                                }
+                            </MudGrid>
+                            @if (IsAdmin)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="SaveUserAsync" Disabled="_busy">Save</MudButton>
+                                @if (_u.UserId is not null)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-1">Changing roles or deactivating signs the person out everywhere.</MudText>
+                                }
+                            }
+
+                            @if (_u.UserId is { } uid && Current is { } cur)
+                            {
+                                <MudDivider Class="my-4" />
+                                <MudText Typo="Typo.subtitle2" Class="mb-1">Sign-in</MudText>
+                                <div class="spc-facts spc-facts--row mb-2">
+                                    <div><span>PIN</span><strong>@(cur.PinLocked ? "Locked (5 wrong tries)" : !cur.HasPin ? "Not set" : cur.PinMustChange ? "Must change at next sign-in" : "Set")</strong></div>
+                                    <div><span>Fingerprints</span><strong>@(cur.Fingerprints == 0 ? "None" : $"{cur.Fingerprints} enrolled")</strong></div>
+                                    <div><span>Last sign-in</span><strong>@SpcFormat.TimeFull(cur.LastLoginAt)</strong></div>
+                                </div>
+                                @if (Session.IsManager)
+                                {
+                                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
+                                        <MudTextField @bind-Value="_newPin" Label="New PIN" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width:160px" />
+                                        <MudButton Variant="Variant.Outlined" OnClick="() => ResetPinAsync(uid)" Disabled="@(_busy || string.IsNullOrWhiteSpace(_newPin))" Class="mt-1">Reset PIN</MudButton>
+                                        @if (cur.PinLocked)
+                                        {
+                                            <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="() => UnlockAsync(uid)" Disabled="_busy" Class="mt-1">Unlock</MudButton>
+                                        }
+                                    </MudStack>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">Fingerprints are enrolled on a tablet with a USB reader after the consent form is signed.</MudText>
+                                }
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+
+        @* ---------------------------------------------------------------- 알람 수신 그룹 *@
+        <MudTabPanel Text="Alarm recipients">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_g is null ? 12 : 7)">
+                    <div class="spc-grid12">
+                        @foreach (var g in _groups)
+                        {
+                            <MudPaper Outlined="true" Class="@($"pa-4 spc-span-6 spc-groupcard{(g.GroupId == _g?.GroupId ? " is-selected" : "")}{(g.IsActive ? "" : " is-inactive")}")" @onclick="() => OpenGroup(g)">
+                                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                    <div>
+                                        <MudText Typo="Typo.subtitle1" Style="font-weight:600">@g.GroupName</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@g.GroupCode@(g.TeamsWebhookRef is null ? "" : $" · Teams {g.TeamsWebhookRef.Replace("Teams:", "")}")</MudText>
+                                    </div>
+                                    <div class="text-right">
+                                        <div style="font-weight:700;font-size:1.2rem">@g.SentLast7Days</div>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">sent in 7 days</MudText>
+                                    </div>
+                                </MudStack>
+                                <div class="mt-2">
+                                    @foreach (var m in g.Members) { <span class="spc-tag" title="@m.Email">@(m.UserId is null ? "✉ " : "")@m.Name</span> }
+                                    @if (g.Members.Count == 0) { <span class="spc-tag spc-tag--warning">No members</span> }
+                                </div>
+                                <div class="mt-2 spc-small spc-muted">
+                                    @if (g.Rules.Count == 0) { <span>No routing — receives nothing</span> }
+                                    else { <span>Gets: @string.Join(", ", g.Rules.Select(RouteName).Distinct())</span> }
+                                </div>
+                                @if (!g.IsActive) { <span class="spc-tag mt-2">Inactive</span> }
+                            </MudPaper>
+                        }
+                    </div>
+                </MudItem>
+
+                @if (_g is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_g.GroupId is null ? "New group" : _g.GroupName)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _g = null" aria-label="Close" />
+                            </MudStack>
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="5"><MudTextField @bind-Value="_g.GroupCode" Label="Code" Placeholder="S1_PROD" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="7"><MudTextField @bind-Value="_g.GroupName" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="12"><MudTextField @bind-Value="_g.TeamsWebhookRef" Label="Teams channel key" HelperText="Name of the webhook in server settings — never the URL itself" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="12">
+                                    <MudSelect T="int" Label="Members" MultiSelection="true" @bind-SelectedValues="_g.UserIds" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                               ToStringFunc="@(id => _users.FirstOrDefault(u => u.UserId == id)?.DisplayName ?? id.ToString())" ReadOnly="RO">
+                                        @foreach (var u in _users.Where(u => u.IsActive))
+                                        {
+                                            <MudSelectItem T="int" Value="u.UserId">@u.DisplayName@(u.Email is null ? " (no email)" : "")</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="12"><MudTextField @bind-Value="_g.Emails" Label="Other email addresses" HelperText="Shared mailboxes. One per line." Lines="3" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="12"><MudSwitch T="bool" @bind-Value="_g.IsActive" Color="Color.Primary" Label="Active" ReadOnly="RO" /></MudItem>
+                            </MudGrid>
+                            @if (Session.IsManager)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="SaveGroupAsync" Disabled="_busy">Save</MudButton>
+                            }
+                            @if (_groups.FirstOrDefault(x => x.GroupId == _g.GroupId) is { Rules.Count: > 0 } cur)
+                            {
+                                <MudDivider Class="my-4" />
+                                <MudText Typo="Typo.subtitle2" Class="mb-1">Routing</MudText>
+                                @foreach (var r in cur.Rules) { <span class="spc-tag">@RouteName(r) · @(r.EndsWith(":EMAIL") ? "email" : "Teams")</span> }
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+
+        @* ---------------------------------------------------------------- 기기 *@
+        <MudTabPanel Text="@($"Devices ({_devices.Count(d => !d.IsBlocked)})")">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_d is null ? 12 : 7)">
+                    <MudTable T="DeviceAdminDto" Items="_devices" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                              OnRowClick="args => OpenDevice(args.Item!)" RowClassFunc="DeviceRowClass" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>Device</MudTh>
+                            <MudTh>Model</MudTh>
+                            <MudTh>Last seen</MudTh>
+                            <MudTh>Last user</MudTh>
+                            <MudTh>Fingerprint cache</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Device" Style="white-space:nowrap">
+                                <span class="@($"spc-dot spc-dot--{DeviceState(context)}")"></span><strong>@context.DeviceName</strong>
+                                <span class="spc-muted spc-small ml-1">@TypeName(context.DeviceType)</span>
+                                @if (context.IsBlocked) { <span class="spc-tag spc-tag--critical ml-1">Blocked</span> }
+                            </MudTd>
+                            <MudTd DataLabel="Model">
+                                @context.Model <span class="spc-muted spc-small">@(context.AppVersion is null or "web" ? "" : $"app {context.AppVersion}")</span>
+                            </MudTd>
+                            <MudTd DataLabel="Last seen" Style="white-space:nowrap">@SpcFormat.Ago(context.LastSeenAt)</MudTd>
+                            <MudTd DataLabel="Last user">@(context.LastUserName ?? "—")</MudTd>
+                            <MudTd DataLabel="Fingerprint cache" Style="white-space:nowrap">@(context.LastTemplateSyncAt is null ? "—" : SpcFormat.Ago(context.LastTemplateSyncAt))</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-1">
+                        Register a new tablet on the tablet itself: a QA manager signs in, then Settings → Register this device. Green = seen in the last 5 minutes.
+                    </MudText>
+                </MudItem>
+
+                @if (_d is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@_d.DeviceName</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _d = null" aria-label="Close" />
+                            </MudStack>
+                            <div class="spc-facts mt-2">
+                                <div><span>Type</span><strong>@TypeName(_d.DeviceType)</strong></div>
+                                <div><span>Model</span><strong>@_d.Model</strong></div>
+                                <div><span>Serial</span><strong class="spc-mono">@(_d.SerialNo ?? "—")</strong></div>
+                                <div><span>App</span><strong>@(_d.AppVersion ?? "—")</strong></div>
+                                <div><span>Registered</span><strong>@SpcFormat.Date(DateOnly.FromDateTime(SpcFormat.Local(_d.RegisteredAt).Date)) · @(_d.RegisteredByName ?? "—")</strong></div>
+                                <div><span>Last seen</span><strong>@SpcFormat.TimeFull(_d.LastSeenAt)</strong></div>
+                                <div><span>Device key</span><strong>@(_d.HasKey ? "Issued" : "None — register again")</strong></div>
+                                <div><span>Device id</span><strong class="spc-mono">@_d.DeviceId</strong></div>
+                            </div>
+                            @if (_d.IsBlocked)
+                            {
+                                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-3">Blocked @SpcFormat.TimeFull(_d.BlockedAt): @_d.BlockedReason</MudAlert>
+                                @if (IsAdmin)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Class="mt-2" OnClick="UnblockAsync" Disabled="_busy">Unblock</MudButton>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">After unblocking, register the device again to issue a new key.</MudText>
+                                }
+                            }
+                            else if (IsAdmin)
+                            {
+                                <MudDivider Class="my-4" />
+                                <MudText Typo="Typo.subtitle2" Class="mb-1">Lost or stolen?</MudText>
+                                <MudTextField @bind-Value="_blockReason" Label="Reason" Placeholder="Missing after night shift — reported by …" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                <MudButton Variant="Variant.Outlined" Color="Color.Error" Class="mt-2" OnClick="BlockAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_blockReason))">Block device</MudButton>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">Blocking ends every session on the device at once and stops fingerprint sync.</MudText>
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+    </MudTabs>
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private sealed class UserForm
+    {
+        public int? UserId { get; set; }
+        public string? EmployeeNo { get; set; }
+        public string? DisplayName { get; set; }
+        public string? DisplayNameLocal { get; set; }
+        public string? Email { get; set; }
+        public string PreferredLanguage { get; set; } = "en";
+        public bool IsActive { get; set; } = true;
+        public HashSet<string> Roles { get; set; } = [];
+        public string? InitialPin { get; set; }
+    }
+
+    private sealed class GroupForm
+    {
+        public int? GroupId { get; set; }
+        public string? GroupCode { get; set; }
+        public string? GroupName { get; set; }
+        public string? TeamsWebhookRef { get; set; }
+        public bool IsActive { get; set; } = true;
+        public IReadOnlyCollection<int> UserIds { get; set; } = [];
+        public string? Emails { get; set; }
+    }
+
+    private IReadOnlyList<RoleDto> _roles = [];
+    private IReadOnlyList<UserAdminDto> _users = [];
+    private IReadOnlyList<RecipientGroupDto> _groups = [];
+    private IReadOnlyList<DeviceAdminDto> _devices = [];
+    private UserForm? _u;
+    private GroupForm? _g;
+    private DeviceAdminDto? _d;
+    private string? _query;
+    private string? _newPin;
+    private string? _blockReason;
+    private int _tab;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private Timer? _timer;
+
+    private bool IsAdmin => Session.HasAnyRole(Roles.SysAdmin);
+    private bool RO => !Session.IsManager;
+    private UserAdminDto? Current => _users.FirstOrDefault(x => x.UserId == _u?.UserId);
+
+    private IEnumerable<UserAdminDto> FilteredUsers => _users.Where(u =>
+        string.IsNullOrWhiteSpace(_query) || $"{u.EmployeeNo} {u.DisplayName} {u.DisplayNameLocal} {u.Email}".Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _tab = Tab switch { "groups" => 1, "devices" => 2, _ => 0 };
+        if (!Session.IsSignedIn)
+            return;
+        if (!Session.IsManager)
+        {
+            _error = "User administration is for QA managers and admins.";
+            _loading = false;
+            return;
+        }
+        try
+        {
+            _roles = await Data.GetRolesAsync();
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        _loading = false;
+        // 기기 "마지막 신호"가 살아 있게: 30초마다 기기·사용자 목록만 새로
+        _timer = new Timer(_ => InvokeAsync(RefreshAsync), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        Live.Changed += OnLive;
+    }
+
+    private async Task LoadAsync()
+    {
+        _users = await Data.GetUsersAsync();
+        _groups = await Data.GetRecipientGroupsAsync();
+        _devices = await Data.GetDevicesAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            _devices = await Data.GetDevicesAsync();
+            _users = await Data.GetUsersAsync();
+            if (_d is not null)
+                _d = _devices.FirstOrDefault(x => x.DeviceId == _d.DeviceId) ?? _d;
+            StateHasChanged();
+        }
+        catch (SpcDataException)
+        {
+        }
+    }
+
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind == LiveUpdateKind.Alarm && _tab == 1)
+            _ = InvokeAsync(async () =>
+            {
+                try { _groups = await Data.GetRecipientGroupsAsync(); StateHasChanged(); }
+                catch (SpcDataException) { }
+            });
+    }
+
+    // ---------------------------------------------------------------- 사용자
+
+    private void NewUser() => _u = new UserForm { Roles = [Roles.Inspector] };
+
+    private void OpenUser(UserAdminDto x)
+    {
+        _u = new UserForm
+        {
+            UserId = x.UserId, EmployeeNo = x.EmployeeNo, DisplayName = x.DisplayName, DisplayNameLocal = x.DisplayNameLocal, Email = x.Email,
+            PreferredLanguage = x.PreferredLanguage, IsActive = x.IsActive, Roles = x.Roles.ToHashSet(),
+        };
+        _newPin = null;
+    }
+
+    private void ToggleRole(string role, bool on)
+    {
+        if (on) _u!.Roles.Add(role);
+        else _u!.Roles.Remove(role);
+    }
+
+    private Task SaveUserAsync() => RunAsync(async () =>
+    {
+        var u = _u!;
+        var id = await Data.SaveUserAsync(new UserSaveRequest(u.UserId, u.EmployeeNo ?? "", u.DisplayName ?? "", u.DisplayNameLocal, u.Email,
+            u.PreferredLanguage, u.IsActive, u.Roles.ToList(), u.InitialPin));
+        _users = await Data.GetUsersAsync();
+        if (_users.FirstOrDefault(x => x.UserId == id) is { } saved)
+            OpenUser(saved);
+    }, "User saved.");
+
+    private Task ResetPinAsync(int userId) => RunAsync(async () =>
+    {
+        await Data.ResetPinAsync(userId, _newPin!.Trim());
+        _newPin = null;
+        _users = await Data.GetUsersAsync();
+    }, "PIN reset. The person must change it at the next sign-in.");
+
+    private Task UnlockAsync(int userId) => RunAsync(async () =>
+    {
+        await Data.UnlockPinAsync(userId);
+        _users = await Data.GetUsersAsync();
+    }, "PIN unlocked.");
+
+    private string UserRowClass(UserAdminDto u, int _) => "is-link" + (u.UserId == _u?.UserId ? " is-selected" : "") + (u.IsActive ? "" : " is-inactive");
+
+    // ---------------------------------------------------------------- 수신 그룹
+
+    private void NewGroup() => _g = new GroupForm();
+
+    private void OpenGroup(RecipientGroupDto g) => _g = new GroupForm
+    {
+        GroupId = g.GroupId, GroupCode = g.GroupCode, GroupName = g.GroupName, TeamsWebhookRef = g.TeamsWebhookRef, IsActive = g.IsActive,
+        UserIds = g.Members.Where(m => m.UserId is not null).Select(m => m.UserId!.Value).ToHashSet(),
+        Emails = string.Join("\n", g.Members.Where(m => m.UserId is null).Select(m => m.Email)),
+    };
+
+    private Task SaveGroupAsync() => RunAsync(async () =>
+    {
+        var g = _g!;
+        var emails = (g.Emails ?? "").Split(['\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        var id = await Data.SaveRecipientGroupAsync(new RecipientGroupSaveRequest(g.GroupId, g.GroupCode ?? "", g.GroupName ?? "", g.TeamsWebhookRef, g.IsActive,
+            g.UserIds.ToList(), emails));
+        _groups = await Data.GetRecipientGroupsAsync();
+        if (_groups.FirstOrDefault(x => x.GroupId == id) is { } saved)
+            OpenGroup(saved);
+    }, "Recipient group saved.");
+
+    private static string RouteName(string route) => route.Split(':')[0] switch
+    {
+        "OUT_OF_CONTROL" => "Out of control",
+        "OUT_OF_SPEC" => "Out of spec",
+        "DEFECT_SURGE" => "Defect surge",
+        "CPK_BELOW" => "Cpk below target",
+        "DEFECT_RATE" => "Defect rate over target",
+        var x => x,
+    };
+
+    // ---------------------------------------------------------------- 기기
+
+    private void OpenDevice(DeviceAdminDto d)
+    {
+        _d = d;
+        _blockReason = null;
+    }
+
+    private Task BlockAsync() => RunAsync(async () =>
+    {
+        await Data.BlockDeviceAsync(_d!.DeviceId, _blockReason!.Trim());
+        _devices = await Data.GetDevicesAsync();
+        _d = _devices.FirstOrDefault(x => x.DeviceId == _d.DeviceId);
+    }, "Device blocked. Its sessions have ended.");
+
+    private Task UnblockAsync() => RunAsync(async () =>
+    {
+        await Data.UnblockDeviceAsync(_d!.DeviceId);
+        _devices = await Data.GetDevicesAsync();
+        _d = _devices.FirstOrDefault(x => x.DeviceId == _d.DeviceId);
+    }, "Device unblocked. Register it again to issue a new key.");
+
+    private static string DeviceState(DeviceAdminDto d)
+    {
+        if (d.IsBlocked)
+            return "off";
+        var age = DateTimeOffset.UtcNow - (d.LastSeenAt ?? DateTimeOffset.MinValue);
+        return age < TimeSpan.FromMinutes(5) ? "on" : age < TimeSpan.FromDays(1) ? "warn" : "idle";
+    }
+
+    private static string TypeName(string t) => t switch { "TABLET" => "Tablet", "PDA" => "PDA", "TV" => "TV", "PC" => "PC", _ => t };
+
+    private string DeviceRowClass(DeviceAdminDto d, int _) => "is-link" + (d.DeviceId == _d?.DeviceId ? " is-selected" : "") + (d.IsBlocked ? " is-inactive" : "");
+
+    // ---------------------------------------------------------------- 공통
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        Live.Changed -= OnLive;
+    }
+}

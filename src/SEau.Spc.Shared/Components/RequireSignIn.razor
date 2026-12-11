@@ -1,0 +1,43 @@
+@* 로그인·역할이 필요한 화면 감싸기. 페이지는 Session.IsSignedIn 일 때만 데이터를 읽는다 *@
+@implements IDisposable
+@inject UserSession Session
+@inject NavigationManager Nav
+
+@if (!Session.IsSignedIn)
+{
+    <MudPaper Outlined="true" Class="pa-8 mx-auto mt-6" Style="max-width:520px">
+        <MudStack AlignItems="AlignItems.Center" Spacing="3">
+            <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Large" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">Sign in to continue</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Align="Align.Center">@Purpose</MudText>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@LoginHref" StartIcon="@Icons.Material.Filled.Login">Sign in</MudButton>
+        </MudStack>
+    </MudPaper>
+}
+else if (Roles is { Length: > 0 } && !Session.HasAnyRole(Roles))
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mt-6">
+        This screen needs one of these roles: @string.Join(", ", Roles.Select(SpcFormat.RoleName)).
+    </MudAlert>
+}
+else
+{
+    @ChildContent
+}
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>비우면 로그인만 확인</summary>
+    [Parameter] public string[]? Roles { get; set; }
+
+    [Parameter] public string Purpose { get; set; } = "Quality data is available to signed-in plant users.";
+
+    private string LoginHref => "login?returnUrl=" + Uri.EscapeDataString("/" + Nav.ToBaseRelativePath(Nav.Uri));
+
+    protected override void OnInitialized() => Session.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Session.Changed -= OnChanged;
+}

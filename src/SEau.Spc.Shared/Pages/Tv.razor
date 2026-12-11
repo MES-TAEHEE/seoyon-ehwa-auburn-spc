@@ -1,0 +1,14 @@
+﻿@page "/tv"
+@layout TvLayout
+
+<PageTitle>TV · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 사무실 TV 상시 표출 (FR-DB-02). 예: /tv?line=S1 → S1 만. 관리도 패널이 스트림을 자동 순환 *@
+<RequireSignIn Purpose="Sign in once with a viewer account. The TV stays signed in after restarts.">
+    <DailyBoard Tv="true" LineCode="@Line" />
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "line")]
+    public string? Line { get; set; }
+}

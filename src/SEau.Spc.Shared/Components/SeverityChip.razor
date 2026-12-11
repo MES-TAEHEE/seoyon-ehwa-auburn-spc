@@ -1,0 +1,6 @@
+<MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="SpcFormat.SeverityColor(Severity)" Icon="@SpcFormat.SeverityIcon(Severity)"
+         Class="ma-0 spc-badge">@(Severity == "CRITICAL" ? "Critical" : Severity == "WARNING" ? "Warning" : "Info")</MudChip>
+
+@code {
+    [Parameter, EditorRequired] public string Severity { get; set; } = "INFO";
+}

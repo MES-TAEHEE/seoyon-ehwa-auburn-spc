@@ -1,0 +1,260 @@
+﻿@page "/login"
+@implements IDisposable
+@using SEau.Spc.Biometrics.Simulation
+@inject IServiceProvider Services
+@inject UserSession Session
+@inject IPinAuthenticator Pin
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject ISessionPersistence Persistence
+
+<PageTitle>Sign in · Seoyon E-hwa Auburn SPC</PageTitle>
+
+<div class="spc-login">
+    <MudPaper Elevation="2" Class="pa-8 spc-login-card">
+        <MudStack AlignItems="AlignItems.Center" Spacing="1" Class="mb-6">
+            <MudText Typo="Typo.h5" Style="font-weight:700">Sign in</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Inspector identification</MudText>
+        </MudStack>
+
+        @if (_mode == Mode.Fingerprint && _bio is not null)
+        {
+            <MudStack AlignItems="AlignItems.Center" Spacing="4">
+                <button type="button" class="@FingerClass" @onclick="ScanAsync" disabled="@_scanning" aria-label="Scan fingerprint">
+                    <MudIcon Icon="@Icons.Material.Filled.Fingerprint" Style="font-size:96px" />
+                </button>
+
+                <MudText Typo="Typo.h6" Align="Align.Center" Color="_statusColor">@_status</MudText>
+                @if (!string.IsNullOrEmpty(_detail))
+                {
+                    <MudText Typo="Typo.body2" Align="Align.Center" Color="Color.Secondary">@_detail</MudText>
+                }
+
+                <MudStack Row="true" Spacing="2" Justify="Justify.Center">
+                    <MudChip T="string" Size="Size.Small" Icon="@ReaderIcon" Variant="Variant.Outlined">@ReaderLabel</MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Attempts left: @_bio.RemainingAttempts</MudChip>
+                </MudStack>
+
+                @if (_scanning)
+                {
+                    <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+                }
+
+                <MudDivider Class="my-2" Style="width:100%" />
+                <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Dialpad" OnClick="() => SwitchTo(Mode.Pin)">
+                    Use employee no. + PIN
+                </MudButton>
+            </MudStack>
+
+            @if (_simulator is not null)
+            {
+                <MudPaper Outlined="true" Class="pa-3 mt-6" Style="border-style:dashed">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">Simulator (debug build only) — tap the fingerprint above, then present a finger:</MudText>
+                    <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="2" Class="mt-2">
+                        @foreach (var t in _demoTemplates)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="!_scanning"
+                                       OnClick="() => _simulator.PresentFinger(t.Template)">@t.DisplayName</MudButton>
+                        }
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="!_scanning"
+                                   OnClick="PresentUnknownFinger">Unknown finger</MudButton>
+                    </MudStack>
+                </MudPaper>
+            }
+        }
+        else
+        {
+            <EditForm Model="_pin" OnValidSubmit="PinSignInAsync">
+                <MudStack Spacing="4">
+                    <MudTextField @bind-Value="_pin.EmployeeNo" Label="Employee no." Variant="Variant.Outlined"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Badge"
+                                  Required="true" RequiredError="Enter your employee number" />
+                    <MudTextField @bind-Value="_pin.Pin" Label="PIN" Variant="Variant.Outlined" InputType="InputType.Password"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Lock"
+                                  Required="true" RequiredError="Enter your PIN" />
+                    @if (!string.IsNullOrEmpty(_pinError))
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true">@_pinError</MudAlert>
+                    }
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large"
+                               FullWidth="true" Disabled="_pinBusy" Style="height:56px">
+                        @if (_pinBusy)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                        }
+                        Sign in
+                    </MudButton>
+                    @if (_bio is not null)
+                    {
+                        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Fingerprint" OnClick="() => SwitchTo(Mode.Fingerprint)">
+                            Use fingerprint
+                        </MudButton>
+                    }
+                </MudStack>
+            </EditForm>
+        }
+    </MudPaper>
+</div>
+
+@code {
+    private enum Mode { Fingerprint, Pin }
+
+    private sealed class PinModel
+    {
+        public string EmployeeNo { get; set; } = "";
+        public string Pin { get; set; } = "";
+    }
+
+    private BiometricAuthService? _bio;
+    private IActiveReaderAccessor? _readers;
+    private SimulatedFingerprintReader? _simulator;
+    private IReadOnlyList<EnrolledTemplate> _demoTemplates = [];
+
+    private Mode _mode = Mode.Pin;
+    private bool _scanning;
+    private AuthOutcome? _lastOutcome;
+    private string _status = "Tap to scan your finger";
+    private string? _detail;
+    private Color _statusColor = Color.Default;
+    private CancellationTokenSource? _cts;
+
+    private readonly PinModel _pin = new();
+
+    /// <summary>로그인 후 돌아갈 화면 (같은 사이트 상대 경로만)</summary>
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrl { get; set; }
+
+    private string AfterSignIn => ReturnUrl is { Length: > 0 } r && r.StartsWith('/') && !r.StartsWith("//") && !r.StartsWith("/\\") ? r[1..] : "";
+    private bool _pinBusy;
+    private string? _pinError;
+
+    // 지문 서비스는 MAUI 앱에만 등록된다. 웹에서는 null → PIN/비밀번호 화면만 표시.
+    protected override async Task OnInitializedAsync()
+    {
+        _bio = Services.GetService<BiometricAuthService>();
+        _readers = Services.GetService<IActiveReaderAccessor>();
+        _mode = _bio is null ? Mode.Pin : Mode.Fingerprint;
+
+        _simulator = _readers?.Current as SimulatedFingerprintReader;
+        if (_simulator is not null && Services.GetService<ITemplateStore>() is { } store)
+        {
+            _demoTemplates = await store.GetActiveAsync();
+        }
+    }
+
+    private string FingerClass => _scanning ? "spc-finger spc-finger--scanning"
+        : _lastOutcome == AuthOutcome.Identified ? "spc-finger spc-finger--ok"
+        : _lastOutcome is null ? "spc-finger" : "spc-finger spc-finger--error";
+
+    private string ReaderLabel => _readers?.Current is { } r ? $"{r.Info.DisplayName} · {r.State}" : "No scanner";
+
+    private string ReaderIcon => _readers?.Current?.Info.Transport switch
+    {
+        ReaderTransport.Bluetooth => Icons.Material.Filled.Bluetooth,
+        ReaderTransport.Usb => Icons.Material.Filled.Usb,
+        ReaderTransport.Simulated => Icons.Material.Filled.BugReport,
+        _ => Icons.Material.Filled.PortableWifiOff,
+    };
+
+    private async Task ScanAsync()
+    {
+        if (_bio is null || _scanning)
+        {
+            return;
+        }
+
+        _scanning = true;
+        _lastOutcome = null;
+        _status = "Place your finger on the scanner";
+        _detail = null;
+        _statusColor = Color.Primary;
+        _cts = new CancellationTokenSource();
+
+        IdentifyResult result;
+        try
+        {
+            result = await _bio.IdentifyAsync(_cts.Token);
+        }
+        finally
+        {
+            _scanning = false;
+        }
+
+        _lastOutcome = result.Outcome;
+        Show(result);
+
+        if (result.IsIdentified)
+        {
+            var m = result.Match!;
+            Session.SignIn(m.UserId, m.EmployeeNo, m.DisplayName, AuthMethod.Fingerprint, result.Event.OccurredAt);
+            Snackbar.Add($"Welcome, {m.DisplayName}", Severity.Success);
+            Nav.NavigateTo(AfterSignIn);
+        }
+        else if (result.RequiresFallback)
+        {
+            Snackbar.Add("Please sign in with your employee number and PIN.", Severity.Warning);
+            SwitchTo(Mode.Pin);
+        }
+    }
+
+    private void Show(IdentifyResult r)
+    {
+        (_status, _detail, _statusColor) = r.Outcome switch
+        {
+            AuthOutcome.Identified => ($"Hello, {r.Match!.DisplayName}", null, Color.Success),
+            AuthOutcome.NoMatch => ("Fingerprint not recognized", "Wipe your finger and try again.", Color.Error),
+            AuthOutcome.Ambiguous => ("Could not confirm identity", "Press the finger flat and try again.", Color.Error),
+            AuthOutcome.CaptureFailed => ("Scan failed", r.Event.Detail, Color.Warning),
+            AuthOutcome.ReaderUnavailable => ("Scanner not available", "Check the USB / Bluetooth connection.", Color.Error),
+            AuthOutcome.TemplateCacheExpired => ("Fingerprint data is out of date", "Connect to the plant network to refresh.", Color.Warning),
+            AuthOutcome.FallbackRequired => ("Too many attempts", "Use your employee number and PIN.", Color.Error),
+            AuthOutcome.Cancelled => ("Tap to scan your finger", null, Color.Default),
+            _ => ("Tap to scan your finger", null, Color.Default),
+        };
+    }
+
+    private void Cancel() => _cts?.Cancel();
+
+    private void PresentUnknownFinger()
+        => _simulator?.PresentFinger(new FingerprintTemplate([0xEE, 0xEE, 0xEE], TemplateFormat.Iso19794_2, 80));
+
+    private void SwitchTo(Mode mode)
+    {
+        _cts?.Cancel();
+        _mode = mode;
+        _pinError = null;
+    }
+
+    private async Task PinSignInAsync()
+    {
+        _pinBusy = true;
+        _pinError = null;
+        try
+        {
+            var result = await Pin.SignInAsync(_pin.EmployeeNo.Trim(), _pin.Pin);
+            if (result.Succeeded)
+            {
+                _bio?.ResetFailures();
+                Session.SignIn(result.UserId!.Value, _pin.EmployeeNo.Trim(), result.DisplayName ?? _pin.EmployeeNo, AuthMethod.Pin, DateTimeOffset.UtcNow,
+                    result.SessionId, result.Roles);
+                await Persistence.SaveAsync(Session);
+                Nav.NavigateTo(AfterSignIn);
+            }
+            else
+            {
+                _pinError = result.Error ?? "Sign-in failed.";
+            }
+        }
+        finally
+        {
+            _pin.Pin = "";
+            _pinBusy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

@@ -1,0 +1,47 @@
+@* 관리도 스트림(설비 × 품번 × CTQ) 검색 선택 *@
+<MudAutocomplete T="StreamDto" Label="@Label" Value="Value" ValueChanged="ValueChanged" SearchFunc="SearchAsync"
+                 ToStringFunc="Describe" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true"
+                 ResetValueOnEmptyText="false" MaxItems="200" Clearable="false" Strict="true" ShowProgressIndicator="false"
+                 AdornmentIcon="@Icons.Material.Filled.Search" Style="@Style" Class="@Class">
+    <ItemTemplate Context="s">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Style="width:100%">
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@s.LineCode</MudChip>
+            <MudStack Spacing="0" Class="flex-grow-1" Style="min-width:0">
+                <MudText Typo="Typo.body2" Style="font-weight:600">@s.MachineCode · @s.CtqCode</MudText>
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="text-truncate">@s.PartNo · @s.CtqName · @SpcFormat.ChartTypeName(s.ChartType)</MudText>
+            </MudStack>
+            @if (!s.HasApprovedLimit)
+            {
+                <MudTooltip Text="No approved control limits yet">
+                    <MudIcon Icon="@Icons.Material.Outlined.Straighten" Size="Size.Small" Color="Color.Warning" />
+                </MudTooltip>
+            }
+        </MudStack>
+    </ItemTemplate>
+    <NoItemsTemplate>
+        <MudText Typo="Typo.body2" Class="pa-2">No streams with mass-production data.</MudText>
+    </NoItemsTemplate>
+</MudAutocomplete>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<StreamDto> Streams { get; set; } = [];
+    [Parameter] public StreamDto? Value { get; set; }
+    [Parameter] public EventCallback<StreamDto> ValueChanged { get; set; }
+    [Parameter] public string Label { get; set; } = "Machine · part · CTQ";
+    [Parameter] public string? Style { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    public static string Describe(StreamDto? s) => s is null ? "" : $"{s.MachineCode} · {s.PartNo} · {s.CtqCode}";
+
+    private Task<IEnumerable<StreamDto>> SearchAsync(string? text, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text == Describe(Value))
+            return Task.FromResult<IEnumerable<StreamDto>>(Streams);
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(w => w != "·").ToArray();
+        return Task.FromResult(Streams.Where(s =>
+        {
+            var hay = $"{s.LineCode} {s.MachineCode} {s.PartNo} {s.CtqCode} {s.CtqName}";
+            return words.All(w => hay.Contains(w, StringComparison.OrdinalIgnoreCase));
+        }));
+    }
+}

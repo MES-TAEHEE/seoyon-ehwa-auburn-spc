@@ -1,0 +1,13 @@
+# 저장소에는 LF 로, 작업 폴더에는 각 OS 기본 줄바꿈으로
+* text=auto
+
+# PowerShell 5.1 · Visual Studio 는 CRLF 를 기대
+*.ps1 text eol=crlf
+*.sln text eol=crlf
+
+# 바이너리
+*.png binary
+*.jpg binary
+*.ttf binary
+*.pptx binary
+*.xlsx binary

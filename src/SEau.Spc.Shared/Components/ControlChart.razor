@@ -1,0 +1,275 @@
+@*
+  관리도 1개 영역(X̄/I 또는 R/S/MR)을 SVG 로 그린다. 외부 JS 없이 웹·태블릿·PDA 에서 같게 보인다.
+  - 기준선: UCL·CL·LCL(관리한계, 실선) / USL·LSL(규격, 점선·적색) — 오른쪽 끝에 이름과 값
+  - 점: 정상 = 원, 관리한계 이탈·규격 이탈 = 적색 사각형, 런·트렌드 룰 = 황색 마름모 (색 + 모양)
+  - 4M 변경 = 세로선 + "4M" 표식. 점에 마우스를 올리면 시각·값·판정이 보인다
+*@
+@using System.Globalization
+
+<div class="spc-cc" style="@($"--spc-cc-h:{Height}px")">
+    @if (Points.Count == 0)
+    {
+        <div class="spc-empty">No subgroups in this period.</div>
+    }
+    else
+    {
+        <svg viewBox="0 0 @F(W) @F(Height)" preserveAspectRatio="xMidYMid meet" role="img" aria-label="@AriaLabel" class="spc-cc__svg">
+            @* 가로 눈금 *@
+            @foreach (var t in _ticks)
+            {
+                <g>
+                    <line x1="@F(L)" x2="@F(W - R)" y1="@F(Y(t))" y2="@F(Y(t))" class="spc-cc-grid" />
+                    <text x="@F(L - 6)" y="@F(Y(t) + 4)" text-anchor="end" class="spc-cc-axis">@Fmt(t)</text>
+                </g>
+            }
+
+            @* 4M 변경 *@
+            @foreach (var (x, ev) in _events)
+            {
+                <g class="spc-cc-4m">
+                    <line x1="@F(x)" x2="@F(x)" y1="@F(T)" y2="@F(Height - B)" />
+                    <rect x="@F(x - 11)" y="@F(T - 1)" width="22" height="13" rx="3" />
+                    <text x="@F(x)" y="@F(T + 9)" text-anchor="middle">4M</text>
+                    <title>@($"{SpcFormat.TimeFull(ev.OccurredAt)} · {ev.Category} · {ev.EventType}{(ev.Description is null ? "" : " — " + ev.Description)}")</title>
+                </g>
+            }
+
+            @* 선택한 점 *@
+            @if (_selectedX is { } sx)
+            {
+                <line x1="@F(sx)" x2="@F(sx)" y1="@F(T)" y2="@F(Height - B)" class="spc-cc-selected" />
+            }
+
+            @* 기준선 *@
+            @foreach (var r in _refs)
+            {
+                <line x1="@F(L)" x2="@F(W - R)" y1="@F(Y(r.Value))" y2="@F(Y(r.Value))" class="@r.Css" />
+            }
+            @foreach (var r in _refs)
+            {
+                <g><text x="@F(W - R + 6)" y="@F(r.LabelY + 4)" class="@RefLabelCss(r.Css)">@r.Name @Fmt(r.Value)</text></g>
+            }
+
+            @* 데이터 선 *@
+            <path d="@_path" class="spc-cc-line" />
+
+            @* 점 *@
+            @for (var i = 0; i < _pts.Count; i++)
+            {
+                var p = _pts[i];
+                var x = X(p.Index);
+                var y = Y(p.Value);
+                switch (p.Kind)
+                {
+                    case PointKind.Critical:
+                        <rect x="@F(x - 4.5)" y="@F(y - 4.5)" width="9" height="9" class="spc-cc-pt spc-cc-pt--critical" />
+                        break;
+                    case PointKind.Rule:
+                        <polygon points="@($"{F(x)},{F(y - 6)} {F(x + 6)},{F(y)} {F(x)},{F(y + 6)} {F(x - 6)},{F(y)}")" class="spc-cc-pt spc-cc-pt--rule" />
+                        break;
+                    default:
+                        if (_showNormalMarkers)
+                        {
+                            <circle cx="@F(x)" cy="@F(y)" r="3.5" class="spc-cc-pt" />
+                        }
+                        break;
+                }
+            }
+
+            @* 마우스 영역 (점보다 크게) *@
+            @for (var i = 0; i < _pts.Count; i++)
+            {
+                var p = _pts[i];
+                <circle cx="@F(X(p.Index))" cy="@F(Y(p.Value))" r="@F(Math.Max(6, Math.Min(12, _step / 2)))" class="spc-cc-hit"
+                        @onclick="() => OnPointClick.InvokeAsync(Points[p.Index])">
+                    <title>@Tooltip(p)</title>
+                </circle>
+            }
+
+            @* 시간축 *@
+            <line x1="@F(L)" x2="@F(W - R)" y1="@F(Height - B)" y2="@F(Height - B)" class="spc-cc-baseline" />
+            @foreach (var (i, label) in _timeTicks)
+            {
+                <g><text x="@F(X(i))" y="@F(Height - 8)" text-anchor="middle" class="spc-cc-axis">@label</text></g>
+            }
+            <text x="12" y="@F(T + (Height - T - B) / 2)" class="spc-cc-axisname" transform="@($"rotate(-90 12 {F(T + (Height - T - B) / 2)})")" text-anchor="middle">@AxisName</text>
+        </svg>
+    }
+</div>
+
+@code {
+    public enum Pane { X, Dispersion }
+
+    [Parameter, EditorRequired] public IReadOnlyList<ChartPointDto> Points { get; set; } = [];
+    [Parameter] public Pane Mode { get; set; } = Pane.X;
+    [Parameter] public ControlLimitDto? Limits { get; set; }
+    [Parameter] public decimal? Lsl { get; set; }
+    [Parameter] public decimal? Usl { get; set; }
+    [Parameter] public bool ShowSpec { get; set; } = true;
+    [Parameter] public IReadOnlyList<Event4MDto>? Events { get; set; }
+    [Parameter] public int Height { get; set; } = 260;
+    [Parameter] public int Decimals { get; set; } = 3;
+    [Parameter] public string AxisName { get; set; } = "X̄";
+    [Parameter] public string? Unit { get; set; }
+    [Parameter] public long? SelectedInspectionId { get; set; }
+    [Parameter] public EventCallback<ChartPointDto> OnPointClick { get; set; }
+
+    private const double W = 1000, L = 62, R = 112, T = 16, B = 26;
+
+    private enum PointKind { Normal, Rule, Critical }
+
+    private sealed record Pt(int Index, double Value, PointKind Kind, IReadOnlyList<string> Violations);
+
+    private sealed record Ref(string Name, double Value, string Css)
+    {
+        public double LabelY { get; set; }
+    }
+
+    private List<Pt> _pts = [];
+    private List<Ref> _refs = [];
+    private List<double> _ticks = [];
+    private List<(int Index, string Label)> _timeTicks = [];
+    private List<(double X, Event4MDto Event)> _events = [];
+    private string _path = "";
+    private double _min, _max, _step;
+    private double? _selectedX;
+    private bool _showNormalMarkers;
+
+    private string AriaLabel => $"{AxisName} control chart, {Points.Count} subgroups";
+
+    protected override void OnParametersSet()
+    {
+        _pts = [];
+        for (var i = 0; i < Points.Count; i++)
+        {
+            var p = Points[i];
+            var v = Mode == Pane.X ? (double?)(double)p.X : (double?)p.Dispersion;
+            if (v is null)
+                continue;
+            var critical = Mode == Pane.X
+                ? p.Violations.Contains("BeyondLimits") || (ShowSpec && p.OutOfSpec)
+                : p.Violations.Contains("DispersionBeyondLimits");
+            var rule = Mode == Pane.X && p.Violations.Any(x => x is not ("BeyondLimits" or "DispersionBeyondLimits"));
+            _pts.Add(new Pt(i, v.Value, critical ? PointKind.Critical : rule ? PointKind.Rule : PointKind.Normal, p.Violations));
+        }
+
+        _refs = [];
+        if (Limits is { } l)
+        {
+            if (Mode == Pane.X)
+            {
+                _refs.Add(new("UCL", (double)l.UclX, "spc-cc-cl spc-cc-cl--limit"));
+                _refs.Add(new("CL", (double)l.CenterX, "spc-cc-cl spc-cc-cl--center"));
+                _refs.Add(new("LCL", (double)l.LclX, "spc-cc-cl spc-cc-cl--limit"));
+            }
+            else
+            {
+                _refs.Add(new("UCL", (double)l.UclDispersion, "spc-cc-cl spc-cc-cl--limit"));
+                _refs.Add(new("CL", (double)l.CenterDispersion, "spc-cc-cl spc-cc-cl--center"));
+                if (l.LclDispersion > 0)
+                    _refs.Add(new("LCL", (double)l.LclDispersion, "spc-cc-cl spc-cc-cl--limit"));
+            }
+        }
+        if (Mode == Pane.X && ShowSpec)
+        {
+            if (Usl is { } u) _refs.Add(new("USL", (double)u, "spc-cc-cl spc-cc-cl--spec"));
+            if (Lsl is { } s) _refs.Add(new("LSL", (double)s, "spc-cc-cl spc-cc-cl--spec"));
+        }
+
+        // 세로 범위: 데이터 + 기준선 + 여백
+        var all = _pts.Select(p => p.Value).Concat(_refs.Select(r => r.Value)).ToList();
+        if (Mode == Pane.Dispersion)
+            all.Add(0);
+        _min = all.Count == 0 ? 0 : all.Min();
+        _max = all.Count == 0 ? 1 : all.Max();
+        if (_max - _min < 1e-9) { _min -= 1; _max += 1; }
+        var pad = (_max - _min) * 0.08;
+        _min = Mode == Pane.Dispersion ? Math.Max(0, _min - pad) : _min - pad;
+        _max += pad;
+        _ticks = NiceTicks(_min, _max, 5);
+
+        _step = (W - L - R) / Math.Max(Points.Count, 1);
+        _showNormalMarkers = Points.Count <= 160;
+
+        // 데이터 선 (산포가 없는 점은 건너뛴다)
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in _pts)
+            sb.Append(sb.Length == 0 ? 'M' : 'L').Append(F(X(p.Index))).Append(',').Append(F(Y(p.Value))).Append(' ');
+        _path = sb.ToString();
+
+        // 오른쪽 기준선 이름: 겹치면 아래로 밀어낸다
+        var minGap = 13.0;
+        double? prev = null;
+        foreach (var r in _refs.OrderBy(r => Y(r.Value)))
+        {
+            r.LabelY = prev is { } p && Y(r.Value) - p < minGap ? p + minGap : Y(r.Value);
+            prev = r.LabelY;
+        }
+
+        // 시간 눈금: 최대 6개
+        _timeTicks = [];
+        if (Points.Count > 0)
+        {
+            var count = Math.Min(6, Points.Count);
+            for (var k = 0; k < count; k++)
+            {
+                var i = count == 1 ? 0 : (int)Math.Round(k * (Points.Count - 1) / (double)(count - 1));
+                _timeTicks.Add((i, SpcFormat.Time(Points[i].InspectedAt)));
+            }
+        }
+
+        _events = [];
+        foreach (var ev in Events ?? [])
+        {
+            var idx = Points.ToList().FindIndex(p => p.InspectedAt >= ev.OccurredAt);
+            if (idx >= 0)
+                _events.Add((X(idx) - _step / 2, ev));
+        }
+
+        _selectedX = null;
+        if (SelectedInspectionId is { } sel)
+        {
+            var idx = Points.ToList().FindIndex(p => p.InspectionId == sel);
+            if (idx >= 0)
+                _selectedX = X(idx);
+        }
+    }
+
+    private double X(int index) => L + (index + 0.5) * _step;
+
+    private double Y(double v) => T + (1 - (v - _min) / (_max - _min)) * (Height - T - B);
+
+    /// <summary>기준선 클래스 "spc-cc-cl spc-cc-cl--limit" → 글자 클래스 "spc-cc-reflabel spc-cc-cl--limit-label"</summary>
+    private static string RefLabelCss(string css) => "spc-cc-reflabel " + css.Split(' ')[^1] + "-label";
+
+    private static string F(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+
+    private string Fmt(double v) => v.ToString("N" + Math.Clamp(Decimals, 0, 6), CultureInfo.InvariantCulture);
+
+    private string Tooltip(Pt p)
+    {
+        var point = Points[p.Index];
+        var lines = new List<string>
+        {
+            $"{SpcFormat.TimeFull(point.InspectedAt)} · {point.ShiftCode} · n={point.SampleCount}",
+            $"{AxisName} = {Fmt(p.Value)}{(Unit is null ? "" : " " + Unit)}",
+        };
+        if (Mode == Pane.X && point.OutOfSpec)
+            lines.Add("Out of specification");
+        lines.AddRange(p.Violations.Select(SpcFormat.ViolationName));
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>1·2·5 배수의 깔끔한 눈금</summary>
+    private static List<double> NiceTicks(double min, double max, int target)
+    {
+        var raw = (max - min) / Math.Max(target, 1);
+        var mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
+        var norm = raw / mag;
+        var step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+        var ticks = new List<double>();
+        for (var v = Math.Ceiling(min / step) * step; v <= max + step * 1e-6; v += step)
+            ticks.Add(Math.Round(v, 10));
+        return ticks;
+    }
+}

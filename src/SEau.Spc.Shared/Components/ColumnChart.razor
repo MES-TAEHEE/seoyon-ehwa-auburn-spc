@@ -1,0 +1,226 @@
+@*
+  세로 막대 차트 (SVG). 일자별 불량률, 월별 알람(누적 막대) 등에 쓴다.
+  - 축은 하나 (두 척도 금지). 선(Line)도 같은 단위일 때만 겹친다 — 예: 일 불량률 막대 + 월 누적 불량률 선
+  - 계열 색은 정해진 순서(--spc-s1..)로만 배정. 2계열 이상이면 범례 표시
+  - 막대 위에 마우스를 올리면 값 툴팁 (막대보다 넓은 투명 영역)
+*@
+@using System.Globalization
+
+<div class="spc-col">
+    @if (Legend && (Series.Count > 1 || LineName is not null || Target is not null))
+    {
+        <div class="spc-legend mb-1">
+            @for (var s = 0; s < Series.Count; s++)
+            {
+                <span><i class="spc-legend__bar" style="@($"background:var(--spc-s{s + 1})")"></i>@Series[s]</span>
+            }
+            @if (LineName is not null)
+            {
+                <span><i class="spc-legend__line"></i>@LineName</span>
+            }
+            @if (Target is not null)
+            {
+                <span><i class="spc-legend__spec"></i>@(TargetLabel ?? "Target")</span>
+            }
+        </div>
+    }
+    @if (Categories.Count == 0)
+    {
+        <div class="spc-empty">@EmptyText</div>
+    }
+    else
+    {
+        <svg class="spc-cc__svg" viewBox="@($"0 0 {W} {Height}")" role="img" aria-label="@AriaLabel">
+            @* 눈금 *@
+            @foreach (var t in _ticks)
+            {
+                var y = Y(t);
+                <line class="spc-cc-grid" x1="@F(L)" x2="@F(W - R)" y1="@F(y)" y2="@F(y)" />
+                <g><text class="spc-cc-axis" x="@F(L - 6)" y="@F(y + 4)" text-anchor="end">@FormatValue(t)</text></g>
+            }
+            <line class="spc-cc-baseline" x1="@F(L)" x2="@F(W - R)" y1="@F(Y(0))" y2="@F(Y(0))" />
+
+            @* 막대 (누적) *@
+            @for (var i = 0; i < Categories.Count; i++)
+            {
+                var x = X(i);
+                double acc = 0;
+                var segs = Values[i];
+                var top = -1;
+                for (var s = 0; s < segs.Count; s++) if (segs[s] is > 0) top = s;
+                for (var s = 0; s < segs.Count; s++)
+                {
+                    if (segs[s] is not > 0) continue;
+                    var y0 = Y(acc);
+                    acc += segs[s]!.Value;
+                    var y1 = Y(acc);
+                    // 위 칸과 2px 띄우기 (겹치는 칸 구분), 맨 위 칸만 끝을 둥글게
+                    var h = Math.Max(1, y0 - y1 - (s == top ? 0 : 2));
+                    var yTop = s == top ? y1 : y1 + 2;
+                    if (s == top)
+                    {
+                        <path d="@RoundTop(x - _bw / 2, yTop, _bw, h)" style="@($"fill:var(--spc-s{s + 1})")" class="@(Highlight?.Invoke(i) == true ? "spc-col__bar is-flag" : "spc-col__bar")" />
+                    }
+                    else
+                    {
+                        <rect x="@F(x - _bw / 2)" y="@F(yTop)" width="@F(_bw)" height="@F(h)" style="@($"fill:var(--spc-s{s + 1})")" class="spc-col__bar" />
+                    }
+                }
+                if (Missing?.Invoke(i) == true)
+                {
+                    <g><text class="spc-cc-axis" x="@F(x)" y="@F(Y(0) - 4)" text-anchor="middle">–</text></g>
+                }
+            }
+
+            @* 목표선 *@
+            @if (Target is { } target)
+            {
+                <line class="spc-cc-cl spc-cc-cl--spec" x1="@F(L)" x2="@F(W - R)" y1="@F(Y((double)target))" y2="@F(Y((double)target))" />
+                <g><text class="spc-cc-reflabel spc-cc-cl--spec-label" x="@F(W - R)" y="@F(Y((double)target) - 4)" text-anchor="end">@(TargetLabel ?? "Target") @FormatValue((double)target)</text></g>
+            }
+
+            @* 겹친 선 (같은 단위) *@
+            @if (Line is not null)
+            {
+                <path class="spc-cc-line spc-col__line" d="@LinePath()" />
+                @for (var i = 0; i < Categories.Count; i++)
+                {
+                    if (Line[i] is { } lv)
+                    {
+                        <circle class="spc-col__linept" cx="@F(X(i))" cy="@F(Y(lv))" r="3" />
+                    }
+                }
+                @if (LastLineIndex() is { } li)
+                {
+                    <g><text class="spc-cc-reflabel spc-col__linelabel" x="@F(X(li) + 6)" y="@F(Y(Line[li]!.Value) - 6)">@FormatValue(Line[li]!.Value)</text></g>
+                }
+            }
+
+            @* x 축 글자 (겹치지 않게 건너뛴다) *@
+            @for (var i = 0; i < Categories.Count; i++)
+            {
+                if (i % _labelEvery != 0 && i != Categories.Count - 1) continue;
+                <g><text class="spc-cc-axis" x="@F(X(i))" y="@F(Height - 8)" text-anchor="middle">@Categories[i]</text></g>
+            }
+
+            @* 툴팁용 히트 영역 *@
+            @for (var i = 0; i < Categories.Count; i++)
+            {
+                var idx = i;
+                <rect class="spc-cc-hit" x="@F(X(i) - _step / 2)" y="@F(T)" width="@F(_step)" height="@F(Y(0) - T)"
+                      @onclick="() => OnSelect.InvokeAsync(idx)">
+                    <title>@Tooltip(i)</title>
+                </rect>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    /// <summary>가로축 글자 (예: 12-01, 2026-11)</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<string> Categories { get; set; } = [];
+
+    /// <summary>계열 이름 (누적 순서 = 아래부터)</summary>
+    [Parameter] public IReadOnlyList<string> Series { get; set; } = [];
+
+    /// <summary>Values[i][s] = i 번째 막대의 s 계열 값. null = 값 없음</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<IReadOnlyList<double?>> Values { get; set; } = [];
+
+    [Parameter] public IReadOnlyList<double?>? Line { get; set; }
+    [Parameter] public string? LineName { get; set; }
+    [Parameter] public decimal? Target { get; set; }
+    [Parameter] public string? TargetLabel { get; set; }
+    [Parameter] public string Unit { get; set; } = "";
+    [Parameter] public int Decimals { get; set; }
+    [Parameter] public int Height { get; set; } = 240;
+    [Parameter] public bool Legend { get; set; } = true;
+    [Parameter] public string AriaLabel { get; set; } = "Column chart";
+    [Parameter] public string EmptyText { get; set; } = "No data.";
+
+    /// <summary>강조할 막대 (예: 목표 초과일) → 진한 테두리</summary>
+    [Parameter] public Func<int, bool>? Highlight { get; set; }
+
+    /// <summary>값이 없는 막대 (예: 생산실적 미수신) → "–" 표시</summary>
+    [Parameter] public Func<int, bool>? Missing { get; set; }
+
+    /// <summary>툴팁 내용. 없으면 계열별 값</summary>
+    [Parameter] public Func<int, string>? TooltipText { get; set; }
+
+    [Parameter] public EventCallback<int> OnSelect { get; set; }
+
+    private const double W = 800, L = 48, R = 14, T = 12, B = 28;
+    private double _max = 1, _step, _bw;
+    private int _labelEvery = 1;
+    private List<double> _ticks = [];
+
+    protected override void OnParametersSet()
+    {
+        var maxBar = Values.Count == 0 ? 0 : Values.Max(v => v.Sum(x => x ?? 0));
+        var maxLine = Line?.Max(v => v ?? 0) ?? 0;
+        var max = Math.Max(Math.Max(maxBar, maxLine), (double)(Target ?? 0));
+        var step = NiceStep(max <= 0 ? 1 : max / 4);
+        _max = Math.Max(step, Math.Ceiling(max / step) * step);
+        if (_max - max < step * 0.15) _max += step;   // 목표선 글자·선 라벨이 위에 붙지 않게 여유
+        _ticks = [];
+        for (var t = 0d; t <= _max + 1e-9; t += step) _ticks.Add(t);
+
+        var n = Math.Max(1, Categories.Count);
+        _step = (W - L - R) / n;
+        _bw = Math.Clamp(_step * 0.62, 3, 36);
+        _labelEvery = Math.Max(1, (int)Math.Ceiling(n / ((W - L - R) / 44)));
+    }
+
+    private static double NiceStep(double raw)
+    {
+        var mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
+        var f = raw / mag;
+        return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+    }
+
+    private double X(int i) => L + _step * (i + 0.5);
+    private double Y(double v) => Height - B - v / _max * (Height - B - T);
+
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private string FormatValue(double v)
+    {
+        var d = _max < 5 && Decimals == 0 ? 1 : Decimals;
+        return v.ToString("N" + d, CultureInfo.InvariantCulture) + Unit;
+    }
+
+    private static string RoundTop(double x, double y, double w, double h)
+    {
+        var r = Math.Min(4, Math.Min(w / 2, h));
+        return string.Create(CultureInfo.InvariantCulture,
+            $"M{x:0.##},{y + h:0.##} V{y + r:0.##} Q{x:0.##},{y:0.##} {x + r:0.##},{y:0.##} H{x + w - r:0.##} Q{x + w:0.##},{y:0.##} {x + w:0.##},{y + r:0.##} V{y + h:0.##} Z");
+    }
+
+    private string LinePath()
+    {
+        var sb = new System.Text.StringBuilder();
+        var pen = false;
+        for (var i = 0; i < Categories.Count; i++)
+        {
+            if (Line![i] is not { } v) { pen = false; continue; }
+            sb.Append(pen ? " L" : " M").Append(F(X(i))).Append(',').Append(F(Y(v)));
+            pen = true;
+        }
+        return sb.ToString();
+    }
+
+    private int? LastLineIndex()
+    {
+        for (var i = Categories.Count - 1; i >= 0; i--) if (Line![i] is not null) return i;
+        return null;
+    }
+
+    private string Tooltip(int i)
+    {
+        if (TooltipText is not null) return TooltipText(i);
+        var parts = new List<string> { Categories[i] };
+        for (var s = 0; s < Values[i].Count; s++)
+            parts.Add($"{(Series.Count > s ? Series[s] : "Value")}: {(Values[i][s] is { } v ? FormatValue(v) : "—")}");
+        if (Line is not null) parts.Add($"{LineName}: {(Line[i] is { } lv ? FormatValue(lv) : "—")}");
+        return string.Join("\n", parts);
+    }
+}

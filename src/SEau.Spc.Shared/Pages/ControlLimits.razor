@@ -1,0 +1,219 @@
+﻿@page "/limits"
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Control limits · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 관리한계 (W-09 일부, FR-MD-03): 스트림별 이력 → 자동 산출 초안 / 수기 초안 → 승인. 승인하면 이전 한계는 폐기 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Control limits</MudText>
+        <StreamPicker Streams="_streams" Value="_stream" ValueChanged="StreamChangedAsync" Style="min-width:340px" />
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    @if (_stream is null)
+    {
+        @if (!_loading)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No mass-production measurements in the last 90 days.</MudAlert>
+        }
+    }
+    else
+    {
+        var current = _limits.FirstOrDefault(l => l.Status == "APPROVED" && l.EffectiveTo is null && l.MachineId == _stream.MachineId && l.CavityNo is null)
+                      ?? _limits.FirstOrDefault(l => l.Status == "APPROVED" && l.EffectiveTo is null && l.MachineId is null);
+        var names = SpcFormat.ChartAxisNames(_stream.ChartType);
+
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="5">
+                <Panel Title="Current limits" Subtitle="@($"{_stream.MachineCode} · {_stream.PartNo} · {_stream.CtqName} ({_stream.Unit})")">
+                    @if (current is null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Text">No approved limits. Charts show points but do not judge them, and out-of-control alarms are off.</MudAlert>
+                    }
+                    else
+                    {
+                        <LimitFacts Limit="current" XName="@names.X" DName="@names.Dispersion" />
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">
+                            Approved by @current.ApprovedByName · @SpcFormat.TimeFull(current.ApprovedAt)@(current.MachineId is null ? " · applies to all machines" : "")
+                        </MudText>
+                    }
+                </Panel>
+
+                @if (Session.IsManager)
+                {
+                    <Panel Title="New draft" Class="mt-3" Subtitle="A draft does nothing until it is approved">
+                        <MudTabs Elevation="0" Rounded="true" TabPanelsClass="pt-3" Outlined="true">
+                            <MudTabPanel Text="Calculate">
+                                <MudText Typo="Typo.body2" Class="mb-2">
+                                    Uses the latest complete mass-production subgroups of this machine (@_stream.SubgroupCount available in 90 days).
+                                </MudText>
+                                <MudNumericField T="int?" @bind-Value="_subgroups" Label="Subgroups (blank = plant minimum)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="2" Max="200" />
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="CalculateAsync" Disabled="_busy" StartIcon="@Icons.Material.Filled.Calculate">Calculate draft</MudButton>
+                            </MudTabPanel>
+                            <MudTabPanel Text="Enter manually">
+                                <MudText Typo="Typo.body2" Class="mb-2">For limits given by the customer (e.g. PPAP). The basis is required.</MudText>
+                                <MudGrid Spacing="1">
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.UclX" Label="@($"{names.X} UCL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.CenterX" Label="@($"{names.X} CL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.LclX" Label="@($"{names.X} LCL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.UclD" Label="@($"{names.Dispersion} UCL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.CenterD" Label="@($"{names.Dispersion} CL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="4"><MudNumericField T="decimal" @bind-Value="_m.LclD" Label="@($"{names.Dispersion} LCL")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" /></MudItem>
+                                    <MudItem xs="12"><MudTextField T="string" @bind-Value="_m.Note" Label="Basis (required)" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                                </MudGrid>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="ManualAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_m.Note))">Save draft</MudButton>
+                            </MudTabPanel>
+                        </MudTabs>
+                    </Panel>
+                }
+            </MudItem>
+
+            <MudItem xs="12" md="7">
+                <Panel Title="History" Subtitle="Drafts, approved and retired limits for this CTQ">
+                    @if (_limits.Count == 0)
+                    {
+                        <div class="spc-empty">No limits yet.</div>
+                    }
+                    @foreach (var l in _limits)
+                    {
+                        <div class="@($"spc-limit spc-limit--{l.Status.ToLowerInvariant()}")">
+                            <div class="spc-limit__head">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0"
+                                         Color="@(l.Status == "APPROVED" ? Color.Success : l.Status == "DRAFT" ? Color.Info : Color.Default)">@StatusName(l.Status)</MudChip>
+                                <span>#@l.ControlLimitId · @(l.Method == "MANUAL" ? "Manual" : $"Calculated from {l.BasisSubgroups} subgroups")</span>
+                                <span class="spc-limit__scope">@Scope(l)</span>
+                                <MudSpacer />
+                                @if (l.Status == "DRAFT" && Session.IsManager)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" OnClick="() => ApproveAsync(l)" Disabled="_busy">Approve</MudButton>
+                                }
+                            </div>
+                            <LimitFacts Limit="l" XName="@names.X" DName="@names.Dispersion" Compact="true" />
+                            <div class="spc-limit__meta">
+                                @if (l.BasisFrom is not null) { <span>Basis @SpcFormat.Time(l.BasisFrom) – @SpcFormat.Time(l.BasisTo)</span> }
+                                @if (l.ApprovedAt is not null) { <span>Approved @SpcFormat.TimeFull(l.ApprovedAt) by @l.ApprovedByName</span> }
+                                @if (l.EffectiveTo is not null) { <span>Retired @SpcFormat.TimeFull(l.EffectiveTo)</span> }
+                                @if (l.Note is not null) { <span>@l.Note</span> }
+                            </div>
+                        </div>
+                    }
+                </Panel>
+            </MudItem>
+        </MudGrid>
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "ctqId")] public int? CtqId { get; set; }
+    [SupplyParameterFromQuery(Name = "machineId")] public int? MachineId { get; set; }
+
+    private sealed class ManualModel
+    {
+        public decimal CenterX { get; set; }
+        public decimal UclX { get; set; }
+        public decimal LclX { get; set; }
+        public decimal CenterD { get; set; }
+        public decimal UclD { get; set; }
+        public decimal LclD { get; set; }
+        public string? Note { get; set; }
+    }
+
+    private IReadOnlyList<StreamDto> _streams = [];
+    private StreamDto? _stream;
+    private IReadOnlyList<ControlLimitDto> _limits = [];
+    private int? _subgroups;
+    private ManualModel _m = new();
+    private bool _busy;
+    private bool _loading = true;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        try
+        {
+            _streams = await Data.GetStreamsAsync(null, null, 90);
+            _stream = _streams.FirstOrDefault(s => s.CtqId == CtqId && (MachineId is null || s.MachineId == MachineId)) ?? _streams.FirstOrDefault();
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_stream is null)
+            return;
+        _limits = (await Data.GetLimitsAsync(_stream.CtqId))
+            .Where(l => l.MachineId is null || l.MachineId == _stream.MachineId)
+            .ToList();
+    }
+
+    private static string StatusName(string s) => s switch { "APPROVED" => "Approved", "DRAFT" => "Draft", "RETIRED" => "Retired", _ => s };
+
+    private static string Scope(ControlLimitDto l) => (l.MachineId is null ? "All machines" : "This machine") + (l.CavityNo is null ? "" : $" · cavity {l.CavityNo}");
+
+    private async Task StreamChangedAsync(StreamDto s)
+    {
+        if (s is null)
+            return;
+        _stream = s;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["ctqId"] = s.CtqId, ["machineId"] = s.MachineId }), replace: true);
+        await RunAsync(LoadAsync, null);
+    }
+
+    private Task CalculateAsync() => RunAsync(async () =>
+    {
+        await Data.CalculateLimitAsync(new CalculateLimitRequest(_stream!.CtqId, _stream.MachineId, null, null, _subgroups));
+        await LoadAsync();
+    }, "Draft calculated. Review it, then approve.");
+
+    private Task ManualAsync() => RunAsync(async () =>
+    {
+        await Data.CreateManualLimitAsync(new ManualLimitRequest(_stream!.CtqId, _stream.MachineId, null,
+            _m.CenterX, _m.UclX, _m.LclX, _m.CenterD, _m.UclD, _m.LclD, null, _m.Note!.Trim()));
+        _m = new();
+        await LoadAsync();
+    }, "Manual draft saved.");
+
+    private Task ApproveAsync(ControlLimitDto l) => RunAsync(async () =>
+    {
+        await Data.ApproveLimitAsync(l.ControlLimitId);
+        await LoadAsync();
+    }, "Limits approved. Charts and alarms now use them.");
+
+    private async Task RunAsync(Func<Task> action, string? done)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            _error = null;
+            if (done is not null)
+                Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

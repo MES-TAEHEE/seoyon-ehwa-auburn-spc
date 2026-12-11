@@ -1,0 +1,49 @@
+﻿@page "/"
+@implements IDisposable
+@inject UserSession Session
+
+<PageTitle>@SpcTheme.CompanyName SPC</PageTitle>
+
+@* 첫 화면: 회사·시스템 이름 + 메뉴와 같은 구성의 업무 목록 (설명 한 줄씩) *@
+<div class="spc-home">
+    <div class="spc-home__head">
+        <h1>@SpcTheme.ProductName</h1>
+        <p>@SpcTheme.CompanyName · Auburn, Alabama · Injection molding lines S1 and S2</p>
+    </div>
+
+    @if (!Session.IsSignedIn)
+    {
+        <div class="spc-notice">
+            Sign in with your employee number and PIN, or with your fingerprint on a shop floor tablet.
+            <a href="login">Sign in</a>
+        </div>
+    }
+
+    <div class="spc-home__cols">
+        @foreach (var sec in NavMenu.Sections)
+        {
+            <section class="spc-home__section">
+                <h2>@sec.Title</h2>
+                <table class="spc-home__list">
+                    <tbody>
+                        @foreach (var item in sec.Items)
+                        {
+                            <tr>
+                                <th><a href="@item.Href">@item.Title</a></th>
+                                <td>@item.Description</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+        }
+    </div>
+</div>
+
+@code {
+    protected override void OnInitialized() => Session.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Session.Changed -= OnChanged;
+}

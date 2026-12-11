@@ -1,0 +1,384 @@
+﻿@page "/defect-rate"
+@*
+  불량률 실적 보고 (W-06, FR-SPC-04). 기존 "일일 불량 보고서" 엑셀 양식을 대신한다.
+  불량률 = 불량수량 ÷ 생산실적(SIS) × 100, 양산만. 실적이 아직 안 들어온 날은 "–"(계산 안 함).
+  추이(일·월) + 구분별 표(라인·근무조·설비·품번·일자) × 불량코드 열 + 특이사항 메모(QA 관리자 작성).
+*@
+@implements IAsyncDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject IJSRuntime Js
+@inject NavigationManager Nav
+
+<PageTitle>Defect rate report · Seoyon E-hwa Auburn SPC</PageTitle>
+
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5" Style="font-weight:700">Defect rate report</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Defects ÷ production output (SIS) · mass production</MudText>
+        </MudStack>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+            <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined">
+                <MudButton OnClick="() => QuickAsync(1, 1, false)">Yesterday</MudButton>
+                <MudButton OnClick="() => QuickAsync(0, 0, false)">Today</MudButton>
+                <MudButton OnClick="() => QuickAsync(6, 0, false)">7 days</MudButton>
+                <MudButton OnClick="ThisMonthAsync">This month</MudButton>
+                <MudButton OnClick="TwelveMonthsAsync">12 months</MudButton>
+            </MudButtonGroup>
+            <MudDateRangePicker DateRange="_range" DateRangeChanged="RangeChangedAsync" Label="Production dates" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                DateFormat="yyyy-MM-dd" MaxDate="DateTime.Today.AddDays(1)" Style="width:290px" />
+            <MudToggleGroup T="string" Value="_granularity" ValueChanged="GranularityChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="string" Value="@("DAY")" Text="Daily" />
+                <MudToggleItem T="string" Value="@("MONTH")" Text="Monthly" />
+            </MudToggleGroup>
+            <MudToggleGroup T="int?" Value="_lineId" ValueChanged="LineChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="int?" Value="null" Text="All" />
+                @foreach (var l in _lines)
+                {
+                    <MudToggleItem T="int?" Value="l.LineId" Text="@l.LineCode" />
+                }
+            </MudToggleGroup>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Download" OnClick="ExportAsync" Disabled="_data is null">Excel</MudButton>
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">@_error</MudAlert>
+    }
+
+    @if (_data is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        var t = _data.Total;
+        var over = _data.Trend.Count(p => p.RatePct > _data.TargetPct);
+        <div class="spc-kpis">
+            <KpiTile Label="Produced" Value="@SpcFormat.Count(t.ProducedQty)" Icon="@Icons.Material.Filled.Inventory2"
+                     Caption="@($"{SpcFormat.Date(_data.Filter.From)} – {SpcFormat.Date(_data.Filter.To)}")" />
+            <KpiTile Label="Defects" Value="@SpcFormat.Count(t.DefectQty)" Icon="@Icons.Material.Filled.ReportProblem"
+                     Caption="@($"{_data.Codes.Count} defect codes")" />
+            <KpiTile Label="Defect rate" Value="@(t.RatePct is { } r ? $"{r:0.00}%" : "—")" Icon="@Icons.Material.Filled.Percent"
+                     Status="@RateStatus(t.RatePct)" Caption="@($"target {(_data.TargetPct is { } tp ? $"{tp:0.0}%" : "not set")}")" />
+            <KpiTile Label="@(_granularity == "MONTH" ? "Months over target" : "Days over target")" Value="@($"{over} / {_data.Trend.Count(p => !p.OutputMissing)}")"
+                     Icon="@Icons.Material.Filled.EventBusy" Status="@(over > 0 ? "WARNING" : "GOOD")"
+                     Caption="@(_data.Trend.Any(p => p.OutputMissing) ? $"{_data.Trend.Count(p => p.OutputMissing)} without output data" : "output received for all")" />
+        </div>
+
+        <div class="spc-grid12">
+            <Panel Title="@(_granularity == "MONTH" ? "Monthly defect rate" : "Daily defect rate")" Subtitle="Red outline = over target · – = output not received yet" Class="span-8">
+                <ColumnChart Categories="_labels" Values="_values" Series="@(["Defect rate"])" Target="_data.TargetPct" Unit="%" Decimals="1" Height="240"
+                             AriaLabel="Defect rate trend" Highlight="i => _data.Trend[i].RatePct > _data.TargetPct" Missing="i => _data.Trend[i].OutputMissing"
+                             TooltipText="TrendTooltip" EmptyText="No production in this range." />
+            </Panel>
+            <Panel Title="Remarks" Subtitle="Daily report notes per line" Class="span-4">
+                <ChildContent>
+                    @if (_data.Notes.Count == 0)
+                    {
+                        <div class="spc-empty">No remarks in this range.</div>
+                    }
+                    <div style="max-height:200px;overflow-y:auto">
+                        @foreach (var n in _data.Notes.OrderByDescending(n => n.ProductionDate))
+                        {
+                            <div class="mb-2" @onclick="() => EditNote(n)" style="cursor:pointer">
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @SpcFormat.Date(n.ProductionDate) · @(n.LineCode ?? "Plant") · @n.UpdatedByName
+                                </MudText>
+                                <div class="spc-note">@n.Note</div>
+                            </div>
+                        }
+                    </div>
+                    @if (Session.IsManager)
+                    {
+                        <MudDivider Class="my-2" />
+                        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                            <MudDatePicker @bind-Date="_noteDate" Label="Date" Variant="Variant.Outlined" Margin="Margin.Dense" DateFormat="yyyy-MM-dd" Style="width:150px"
+                                           MaxDate="DateTime.Today.AddDays(1)" />
+                            <MudSelect T="int?" @bind-Value="_noteLine" Label="Line" Variant="Variant.Outlined" Margin="Margin.Dense" Style="width:120px">
+                                <MudSelectItem T="int?" Value="null">Plant</MudSelectItem>
+                                @foreach (var l in _lines)
+                                {
+                                    <MudSelectItem T="int?" Value="l.LineId">@l.LineCode</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudStack>
+                        <MudTextField @bind-Value="_noteText" Label="Remark" Variant="Variant.Outlined" Lines="3" MaxLength="1000" Counter="1000" Margin="Margin.Dense" />
+                        <MudStack Row="true" Justify="Justify.FlexEnd" Class="mt-1">
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveNoteAsync" Disabled="_saving || _noteDate is null">Save remark</MudButton>
+                        </MudStack>
+                    }
+                </ChildContent>
+            </Panel>
+        </div>
+
+        <Panel Title="Breakdown" Subtitle="@($"Sorted by defect rate · {_data.Rows.Count} rows · defect quantity per code")">
+            <Actions>
+                <MudToggleGroup T="string" Value="_breakdown" ValueChanged="BreakdownChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                    <MudToggleItem T="string" Value="@("LINE")" Text="Line" />
+                    <MudToggleItem T="string" Value="@("SHIFT")" Text="Shift" />
+                    <MudToggleItem T="string" Value="@("MACHINE")" Text="Machine" />
+                    <MudToggleItem T="string" Value="@("PART")" Text="Part" />
+                    <MudToggleItem T="string" Value="@("DATE")" Text="Date" />
+                </MudToggleGroup>
+            </Actions>
+            <ChildContent>
+                @{
+                    var shown = _data.Codes.Take(MaxCodeColumns).ToList();
+                    var rest = _data.Codes.Skip(MaxCodeColumns).Select(c => c.DefectCode).ToHashSet();
+                }
+                <div class="spc-scroll-x">
+                    <table class="spc-table spc-table--compact">
+                        <thead>
+                            <tr>
+                                <th>@BreakdownName</th>
+                                <th class="num">Produced</th>
+                                <th class="num">Defects</th>
+                                <th class="num">Rate</th>
+                                @foreach (var c in shown)
+                                {
+                                    <th class="num" title="@c.Name">@c.DefectCode</th>
+                                }
+                                @if (rest.Count > 0)
+                                {
+                                    <th class="num" title="@string.Join(", ", rest)">Other</th>
+                                }
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in _data.Rows)
+                            {
+                                <tr>
+                                    <td style="white-space:nowrap">@r.Label</td>
+                                    <td class="num">@(r.OutputMissing ? "—" : SpcFormat.Count(r.ProducedQty))</td>
+                                    <td class="num">@SpcFormat.Count(r.DefectQty)</td>
+                                    <td class="@($"num {(r.RatePct > _data.TargetPct ? "is-over" : "")}")">@(r.RatePct is { } rr ? $"{rr:0.00}%" : "—")</td>
+                                    @foreach (var c in shown)
+                                    {
+                                        var q = r.ByCode.GetValueOrDefault(c.DefectCode);
+                                        <td class="@($"num {(q == 0 ? "is-zero" : "")}")">@(q == 0 ? "·" : q.ToString("N0"))</td>
+                                    }
+                                    @if (rest.Count > 0)
+                                    {
+                                        var q = r.ByCode.Where(x => rest.Contains(x.Key)).Sum(x => x.Value);
+                                        <td class="@($"num {(q == 0 ? "is-zero" : "")}")">@(q == 0 ? "·" : q.ToString("N0"))</td>
+                                    }
+                                </tr>
+                            }
+                            <tr class="is-total">
+                                <td>Total</td>
+                                <td class="num">@SpcFormat.Count(t.ProducedQty)</td>
+                                <td class="num">@SpcFormat.Count(t.DefectQty)</td>
+                                <td class="@($"num {(t.RatePct > _data.TargetPct ? "is-over" : "")}")">@(t.RatePct is { } tr ? $"{tr:0.00}%" : "—")</td>
+                                @foreach (var c in shown)
+                                {
+                                    <td class="num">@_data.Rows.Sum(r => r.ByCode.GetValueOrDefault(c.DefectCode)).ToString("N0")</td>
+                                }
+                                @if (rest.Count > 0)
+                                {
+                                    <td class="num">@_data.Rows.Sum(r => r.ByCode.Where(x => rest.Contains(x.Key)).Sum(x => x.Value)).ToString("N0")</td>
+                                }
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                @if (shown.Count > 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-2">
+                        @string.Join(" · ", shown.Select(c => $"{c.DefectCode} {c.Name}"))
+                    </MudText>
+                }
+            </ChildContent>
+        </Panel>
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "from")] public string? FromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "to")] public string? ToQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "by")] public string? ByQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "lineId")] public int? LineIdQuery { get; set; }
+
+    private const int MaxCodeColumns = 12;
+
+    private IReadOnlyList<LineDto> _lines = [];
+    private int? _lineId;
+    private DateRange _range = new();
+    private string _granularity = "DAY";
+    private string _breakdown = DefectRateBreakdowns.Machine;
+    private DefectRateResponse? _data;
+    private string? _error;
+    private IReadOnlyList<string> _labels = [];
+    private IReadOnlyList<IReadOnlyList<double?>> _values = [];
+
+    private DateTime? _noteDate;
+    private int? _noteLine;
+    private string? _noteText;
+    private bool _saving;
+
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _debounce;
+
+    private static DateOnly Today => DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).DateTime);
+    private DateOnly From => _range.Start is { } s ? DateOnly.FromDateTime(s) : Today.AddDays(-6);
+    private DateOnly To => _range.End is { } e ? DateOnly.FromDateTime(e) : Today;
+
+    private string BreakdownName => _breakdown switch
+    {
+        "LINE" => "Line", "SHIFT" => "Shift", "PART" => "Part", "DATE" => _granularity == "MONTH" ? "Date" : "Date", _ => "Machine",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var from = DateOnly.TryParse(FromQuery, out var f) ? f : Today.AddDays(-6);
+        var to = DateOnly.TryParse(ToQuery, out var t) ? t : Today;
+        _range = new DateRange(from.ToDateTime(TimeOnly.MinValue), to.ToDateTime(TimeOnly.MinValue));
+        if (DefectRateBreakdowns.IsValid(ByQuery?.ToUpperInvariant())) _breakdown = ByQuery!.ToUpperInvariant();
+        _lineId = LineIdQuery;
+        _noteDate = to.ToDateTime(TimeOnly.MinValue);
+        _noteLine = _lineId;
+        try { _lines = await Data.GetLinesAsync(_cts.Token); }
+        catch (SpcDataException ex) { _error = ex.Message; }
+        await LoadAsync();
+        PrefillNote();
+        Live.Changed += OnLiveChanged;
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _data = await Data.GetDefectRateAsync(new DefectFilter(From, To, _lineId, MassOnly: true), _granularity, _breakdown, _cts.Token);
+            _error = null;
+            _labels = _data.Trend.Select(p => _granularity == "MONTH" ? p.Period.ToString("MMM yy", System.Globalization.CultureInfo.InvariantCulture) : p.Period.ToString("MM-dd")).ToList();
+            _values = _data.Trend.Select(p => (IReadOnlyList<double?>)[(double?)p.RatePct]).ToList();
+        }
+        catch (SpcDataException ex) { _error = ex.Message; }
+        catch (OperationCanceledException) { }
+    }
+
+    private string? RateStatus(decimal? rate) => rate is null || _data?.TargetPct is not { } t ? null
+        : rate > t ? "CRITICAL" : rate > t * 0.8m ? "WARNING" : "GOOD";
+
+    private string TrendTooltip(int i)
+    {
+        var p = _data!.Trend[i];
+        var label = _granularity == "MONTH" ? p.Period.ToString("yyyy-MM") : SpcFormat.Date(p.Period);
+        return p.OutputMissing
+            ? $"{label}\nDefects: {p.DefectQty:N0}\nProduction output not received"
+            : $"{label}\nRate: {p.RatePct:0.00}%\nDefects {p.DefectQty:N0} / produced {p.ProducedQty:N0}";
+    }
+
+    private void PrefillNote()
+    {
+        if (_noteDate is null || _data is null) return;
+        var d = DateOnly.FromDateTime(_noteDate.Value);
+        _noteText = _data.Notes.FirstOrDefault(n => n.ProductionDate == d && n.LineId == _noteLine)?.Note ?? _noteText;
+    }
+
+    private void EditNote(ReportNoteDto n)
+    {
+        if (!Session.IsManager) return;
+        _noteDate = n.ProductionDate.ToDateTime(TimeOnly.MinValue);
+        _noteLine = n.LineId;
+        _noteText = n.Note;
+    }
+
+    private async Task SaveNoteAsync()
+    {
+        if (_noteDate is null) return;
+        _saving = true;
+        try
+        {
+            var saved = await Data.SaveReportNoteAsync(new ReportNoteRequest(DateOnly.FromDateTime(_noteDate.Value), _noteLine, _noteText ?? ""), _cts.Token);
+            Snackbar.Add(saved is null ? "Remark removed." : "Remark saved.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (SpcDataException ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _saving = false; }
+    }
+
+    private async Task QuickAsync(int fromBack, int toBack, bool monthly)
+    {
+        _range = new DateRange(Today.AddDays(-fromBack).ToDateTime(TimeOnly.MinValue), Today.AddDays(-toBack).ToDateTime(TimeOnly.MinValue));
+        _granularity = monthly ? "MONTH" : "DAY";
+        await LoadAsync();
+    }
+
+    private async Task ThisMonthAsync()
+    {
+        _range = new DateRange(new DateTime(Today.Year, Today.Month, 1), Today.ToDateTime(TimeOnly.MinValue));
+        _granularity = "DAY";
+        await LoadAsync();
+    }
+
+    private async Task TwelveMonthsAsync()
+    {
+        var start = new DateOnly(Today.Year, Today.Month, 1).AddMonths(-11);
+        _range = new DateRange(start.ToDateTime(TimeOnly.MinValue), Today.ToDateTime(TimeOnly.MinValue));
+        _granularity = "MONTH";
+        await LoadAsync();
+    }
+
+    private async Task RangeChangedAsync(DateRange r)
+    {
+        _range = r;
+        if (r.Start is not null && r.End is not null) await LoadAsync();
+    }
+
+    private async Task GranularityChangedAsync(string g) { _granularity = g; await LoadAsync(); }
+    private async Task BreakdownChangedAsync(string b) { _breakdown = b; await LoadAsync(); }
+    private async Task LineChangedAsync(int? id) { _lineId = id; _noteLine = id; await LoadAsync(); }
+
+    private async Task ExportAsync()
+    {
+        if (_data is not { } d) return;
+        var line = _lines.FirstOrDefault(l => l.LineId == _lineId)?.LineCode ?? "All lines";
+        var csv = new CsvBuilder();
+        csv.Line("Seoyon E-hwa Auburn defect rate report", $"{SpcFormat.Date(d.Filter.From)} – {SpcFormat.Date(d.Filter.To)}", line, "Mass production",
+            $"Target {(d.TargetPct is { } tp ? tp.ToString("0.0") + "%" : "-")}").Blank();
+        csv.Line("Period", "Produced", "Defects", "Rate %", "Output missing");
+        foreach (var p in d.Trend)
+            csv.Line(_granularity == "MONTH" ? p.Period.ToString("yyyy-MM") : SpcFormat.Date(p.Period), p.ProducedQty, p.DefectQty, p.RatePct, p.OutputMissing ? "Y" : "");
+        csv.Line("Total", d.Total.ProducedQty, d.Total.DefectQty, d.Total.RatePct).Blank();
+        csv.Line([BreakdownName, "Produced", "Defects", "Rate %", .. d.Codes.Select(c => (object?)$"{c.DefectCode} {c.Name}")]);
+        foreach (var r in d.Rows)
+            csv.Line([r.Label, r.OutputMissing ? null : r.ProducedQty, r.DefectQty, r.RatePct, .. d.Codes.Select(c => (object?)r.ByCode.GetValueOrDefault(c.DefectCode))]);
+        if (d.Notes.Count > 0)
+        {
+            csv.Blank().Line("Date", "Line", "Remark", "By");
+            foreach (var n in d.Notes) csv.Line(n.ProductionDate, n.LineCode ?? "Plant", n.Note, n.UpdatedByName);
+        }
+        await csv.DownloadAsync(Js, $"Defect_Rate_{d.Filter.From:yyyyMMdd}-{d.Filter.To:yyyyMMdd}_{_breakdown}.csv");
+    }
+
+    private void OnLiveChanged(LiveUpdateKind kind)
+    {
+        if (kind != LiveUpdateKind.Inspection || To < Today) return;
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _debounce, cts)?.Cancel();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Live.Changed -= OnLiveChanged;
+        _cts.Cancel();
+        _debounce?.Cancel();
+        _cts.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

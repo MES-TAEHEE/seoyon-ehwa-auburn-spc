@@ -1,0 +1,64 @@
+@*
+  스트림(설비·CTQ) × 일자 Cpk 표 (W-02). 칸 색 = 판정(목표 이상 / 주의 / 미달 / 부분군 부족),
+  칸 안에 Cpk 값이 있어 색만으로 읽지 않는다. 행을 누르면 공정능력 화면으로 간다.
+*@
+@inject NavigationManager Nav
+
+<div class="spc-heat">
+    <div class="spc-legend mb-2">
+        @* 목표(CPK_TARGET) 미만 = 미달, 목표 ~ 주의선(CPK_WARN, 목표보다 높음) = 주의 *@
+        <span><i class="spc-heat__key spc-heat__cell--good"></i>≥ @SpcFormat.Ratio(Math.Max(Warn, Target)) Good</span>
+        @if (Warn > Target)
+        {
+            <span><i class="spc-heat__key spc-heat__cell--warning"></i>@SpcFormat.Ratio(Target) – @SpcFormat.Ratio(Warn) Watch</span>
+        }
+        <span><i class="spc-heat__key spc-heat__cell--critical"></i>&lt; @SpcFormat.Ratio(Target) Below target</span>
+        <span><i class="spc-heat__key spc-heat__cell--unknown"></i>Fewer than 5 subgroups</span>
+    </div>
+    @if (Rows.Count == 0)
+    {
+        <div class="spc-empty">No streams with measurements this month.</div>
+    }
+    else
+    {
+        <div class="spc-heat__scroll">
+            <table class="spc-heat__table">
+                <thead>
+                    <tr>
+                        <th class="spc-heat__stream">Machine · CTQ</th>
+                        <th class="spc-heat__month">Month</th>
+                        @foreach (var d in Days)
+                        {
+                            <th class="@(d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? "is-weekend" : "")" title="@SpcFormat.Date(d)">@d.Day</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in Rows)
+                    {
+                        <tr @onclick="() => Open(r)" title="@($"{r.MachineCode} · {r.PartNo} · {r.CtqCode} — open capability")">
+                            <th class="spc-heat__stream"><strong>@r.MachineCode</strong> · @r.CtqCode</th>
+                            <td class="@($"spc-heat__month spc-heat__cell--{r.MonthStatus.ToLowerInvariant()}")">@SpcFormat.Ratio(r.MonthCpk)</td>
+                            @foreach (var d in r.Days)
+                            {
+                                <td class="@($"spc-heat__cell--{d.Status.ToLowerInvariant()}")"
+                                    title="@($"{SpcFormat.Date(d.Day)} · Cpk {SpcFormat.Ratio(d.Cpk)} · {d.SubgroupCount} subgroups · {SpcFormat.StatusText(d.Status)}")">
+                                    @(d.Cpk is { } c ? c.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "")
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<CpkTrendRowDto> Rows { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<DateOnly> Days { get; set; } = [];
+    [Parameter] public decimal Target { get; set; } = 1.33m;
+    [Parameter] public decimal Warn { get; set; } = 1.0m;
+
+    private void Open(CpkTrendRowDto r) => Nav.NavigateTo($"capability?ctqId={r.CtqId}&machineId={r.MachineId}");
+}

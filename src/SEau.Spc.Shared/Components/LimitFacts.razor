@@ -1,0 +1,21 @@
+@* 관리한계 값 표 (위: X̄/I, 아래: R/S/MR) *@
+<table class="@("spc-table spc-table--compact spc-limitfacts" + (Compact ? " is-compact" : ""))">
+    <thead><tr><th></th><th class="num">LCL</th><th class="num">CL</th><th class="num">UCL</th></tr></thead>
+    <tbody>
+        <tr><th>@XName</th><td class="num">@V(Limit.LclX)</td><td class="num">@V(Limit.CenterX)</td><td class="num">@V(Limit.UclX)</td></tr>
+        <tr><th>@DName</th><td class="num">@V(Limit.LclDispersion)</td><td class="num">@V(Limit.CenterDispersion)</td><td class="num">@V(Limit.UclDispersion)</td></tr>
+    </tbody>
+</table>
+@if (!Compact && Limit.SigmaWithin is not null)
+{
+    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">σ within @V(Limit.SigmaWithin.Value) · n = @Limit.SubgroupSize</MudText>
+}
+
+@code {
+    [Parameter, EditorRequired] public ControlLimitDto Limit { get; set; } = default!;
+    [Parameter] public string XName { get; set; } = "X̄";
+    [Parameter] public string DName { get; set; } = "R";
+    [Parameter] public bool Compact { get; set; }
+
+    private static string V(decimal v) => v.ToString("0.0####", System.Globalization.CultureInfo.InvariantCulture);
+}

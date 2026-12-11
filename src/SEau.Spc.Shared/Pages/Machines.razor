@@ -1,0 +1,533 @@
+﻿@page "/machines"
+@implements IDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Machines &amp; parts · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* W-08 설비·품번·매핑 + QR 라벨 (FR-MD-01·02). 설비를 누르면 오른쪽에 편집 + 현재 생산 품번(금형 교체) + 이력 *@
+<RequireSignIn>
+    <div class="spc-pagehead spc-noprint">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Machines &amp; parts</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+            @if (_tab == 0)
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="NewMachine" Disabled="!Session.IsManager">New machine</MudButton>
+            }
+            else if (_tab == 1)
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="NewPart" Disabled="!Session.IsManager">New part</MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print" OnClick="PrintAsync" Disabled="LabelMachines.Count == 0">Print @LabelMachines.Count labels</MudButton>
+            }
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" TabHeaderClass="spc-noprint" PanelClass="pt-3">
+        <MudTabPanel Text="@($"Machines ({_machines.Count(m => m.IsActive)})")">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_m is null ? 12 : 7)">
+                    <div class="spc-kpis mb-3">
+                        <KpiTile Label="Running" Value="@_machines.Count(m => m.IsActive && m.OpenRuns.Count > 0).ToString()" Caption="@($"of {_machines.Count(m => m.IsActive)} active machines")" />
+                        <KpiTile Label="Idle / mold change" Value="@_machines.Count(m => m.IsActive && m.OpenRuns.Count == 0).ToString()" Caption="no part assigned" />
+                        <KpiTile Label="Inspections today" Value="@SpcFormat.Count(_machines.Sum(m => m.InspectionsToday))" Caption="MES weight + tablet" />
+                        <KpiTile Label="Silent > 1 h" Value="@Silent.ToString()" Caption="running but no inspection" Status="@(Silent > 0 ? "WARNING" : "GOOD")" />
+                    </div>
+                    <MudTable T="MachineAdminDto" Items="_machines" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0" GroupBy="_byLine"
+                              GroupHeaderStyle="background:var(--mud-palette-background-gray)" OnRowClick="args => OpenMachine(args.Item!)" RowClassFunc="MachineRowClass" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>Machine</MudTh>
+                            <MudTh Style="text-align:right">Tonnage</MudTh>
+                            <MudTh>Running part</MudTh>
+                            <MudTh>Last inspection</MudTh>
+                            <MudTh Style="text-align:right">Today</MudTh>
+                            <MudTh></MudTh>
+                        </HeaderContent>
+                        <GroupHeaderTemplate>
+                            <MudTh colspan="6"><strong>@context.Key</strong> <span class="spc-muted">· @context.Items.Count() machines</span></MudTh>
+                        </GroupHeaderTemplate>
+                        <RowTemplate>
+                            <MudTd DataLabel="Machine">
+                                <div style="font-weight:600">@context.MachineCode</div>
+                                <div class="spc-muted spc-small">@context.MachineName</div>
+                            </MudTd>
+                            <MudTd DataLabel="Tonnage" Style="text-align:right;white-space:nowrap">@(context.Tonnage is null ? "—" : $"{context.Tonnage:N0} t")</MudTd>
+                            <MudTd DataLabel="Running part">
+                                @if (context.OpenRuns.Count == 0)
+                                {
+                                    <span class="spc-tag spc-tag--warning">No part — idle or mold change</span>
+                                }
+                                @foreach (var r in context.OpenRuns)
+                                {
+                                    <div style="white-space:nowrap"><strong>@r.PartNo</strong> <span class="spc-muted spc-small">@r.PartName</span></div>
+                                    <div class="spc-muted spc-small">@r.MoldCode · @(r.CavityCount ?? 1) cav · @(r.Source == "MES" ? "MES work order" : "manual") since @SpcFormat.Time(r.StartedAt)</div>
+                                }
+                            </MudTd>
+                            <MudTd DataLabel="Last inspection" Style="white-space:nowrap">
+                                <span class="@(IsSilent(context) ? "spc-text-warning" : "")">@SpcFormat.Ago(context.LastInspectionAt)</span>
+                            </MudTd>
+                            <MudTd DataLabel="Today" Style="text-align:right">@context.InspectionsToday</MudTd>
+                            <MudTd>
+                                @if (!context.IsActive) { <span class="spc-tag">Inactive</span> }
+                                else if (!context.IsSpcTarget) { <span class="spc-tag">Not SPC</span> }
+                            </MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </MudItem>
+
+                @if (_m is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_m.MachineId is null ? "New machine" : _m.MachineCode)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _m = null" aria-label="Close" />
+                            </MudStack>
+
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="6">
+                                    <MudSelect T="int" @bind-Value="_m.LineId" Label="Line" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager">
+                                        @foreach (var l in _lines) { <MudSelectItem T="int" Value="l.LineId">@l.LineCode — @l.LineName</MudSelectItem> }
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="6"><MudTextField @bind-Value="_m.MachineCode" Label="Machine code" Placeholder="S1-IM-09" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="12"><MudTextField @bind-Value="_m.MachineName" Label="Name" Placeholder="S1 #09 Engel 650T" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="4"><MudNumericField T="int?" @bind-Value="_m.Tonnage" Label="Tonnage (t)" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="5"><MudTextField @bind-Value="_m.ExternalCode" Label="MES / SIS code" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="3"><MudNumericField T="int" @bind-Value="_m.DisplayOrder" Label="Order" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="6"><MudSwitch T="bool" @bind-Value="_m.IsSpcTarget" Color="Color.Primary" Label="SPC target" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="6"><MudSwitch T="bool" @bind-Value="_m.IsActive" Color="Color.Primary" Label="Active" ReadOnly="!Session.IsManager" /></MudItem>
+                            </MudGrid>
+                            @if (Session.IsManager)
+                            {
+                                <MudStack Row="true" Spacing="2" Class="mt-2">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveMachineAsync" Disabled="_busy">Save</MudButton>
+                                    @if (!_m.IsActive && _m.MachineId is not null)
+                                    {
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="align-self-center">Inactive machines disappear from tablets. Past data stays.</MudText>
+                                    }
+                                </MudStack>
+                            }
+
+                            @if (_m.MachineId is not null && Selected is { } sel)
+                            {
+                                <MudDivider Class="my-4" />
+                                <MudStack Row="true" Spacing="3" AlignItems="AlignItems.Center">
+                                    <div class="spc-qr-mini">@((MarkupString)Qr(sel.QrCode))</div>
+                                    <div>
+                                        <MudText Typo="Typo.subtitle2">QR label</MudText>
+                                        <MudText Typo="Typo.body2" Class="spc-mono">@sel.QrCode</MudText>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Print" Class="px-0" OnClick="() => PrintOneAsync(sel)">Print this label</MudButton>
+                                    </div>
+                                </MudStack>
+
+                                <MudDivider Class="my-4" />
+                                <MudText Typo="Typo.subtitle2" Class="mb-1">Running now</MudText>
+                                @if (sel.OpenRuns.Count == 0)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">No part. Tablets will ask the inspector to search for the part.</MudText>
+                                }
+                                @foreach (var r in sel.OpenRuns)
+                                {
+                                    <div class="spc-runrow">
+                                        <div class="flex-grow-1">
+                                            <strong>@r.PartNo</strong> @r.PartName
+                                            <div class="spc-muted spc-small">@r.MoldCode · @(r.CavityCount ?? 1) cavities · since @SpcFormat.TimeFull(r.StartedAt) · @(r.SourceKey ?? (r.CreatedByName is null ? "manual" : $"set by {r.CreatedByName}"))</div>
+                                        </div>
+                                        @if (Session.IsManager)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => EndRunAsync(r)" Disabled="_busy">End</MudButton>
+                                        }
+                                    </div>
+                                }
+
+                                @if (Session.IsManager)
+                                {
+                                    <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">Change part (mold change)</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-2">Use when the MES work order has not arrived. MES updates replace this automatically.</MudText>
+                                    <MudGrid Spacing="2">
+                                        <MudItem xs="12">
+                                            <MudAutocomplete T="PartAdminDto" @bind-Value="_runPart" Label="Part" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                             SearchFunc="SearchParts" ToStringFunc="@(p => p is null ? "" : $"{p.PartNo} — {p.PartName}")" ResetValueOnEmptyText="true" MaxItems="20" />
+                                        </MudItem>
+                                        <MudItem xs="7"><MudTextField @bind-Value="_runMold" Label="Mold code" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                                        <MudItem xs="5"><MudNumericField T="int?" @bind-Value="_runCav" Label="Cavities" Min="1" Max="64" Variant="Variant.Outlined" Margin="Margin.Dense" /></MudItem>
+                                        <MudItem xs="12"><MudCheckBox T="bool" @bind-Value="_runReplace" Label="End the current part (single mold)" Dense="true" /></MudItem>
+                                    </MudGrid>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="StartRunAsync" Disabled="@(_busy || _runPart is null)" StartIcon="@Icons.Material.Filled.SwapHoriz">Start part</MudButton>
+                                }
+
+                                <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">History</MudText>
+                                <table class="spc-table spc-table--compact">
+                                    <thead><tr><th>Part</th><th>Mold</th><th>From</th><th>To</th><th>Source</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var r in _runs.Take(10))
+                                        {
+                                            <tr>
+                                                <td style="white-space:nowrap">@r.PartNo</td>
+                                                <td>@r.MoldCode</td>
+                                                <td style="white-space:nowrap">@SpcFormat.Time(r.StartedAt)</td>
+                                                <td style="white-space:nowrap">@(r.EndedAt is null ? "running" : SpcFormat.Time(r.EndedAt))</td>
+                                                <td>@(r.Source == "MES" ? "MES" : r.CreatedByName ?? "Manual")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"Parts ({_parts.Count(p => p.IsActive)})")">
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_p is null ? 12 : 7)">
+                    <MudStack Row="true" Spacing="2" Class="mb-2" AlignItems="AlignItems.Center">
+                        <MudTextField T="string" @bind-Value="_partQuery" Immediate="true" DebounceInterval="200" Placeholder="Search part no, name, car" Adornment="Adornment.Start"
+                                      AdornmentIcon="@Icons.Material.Filled.Search" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width:320px" />
+                        <MudSwitch T="bool" @bind-Value="_showInactiveParts" Color="Color.Primary" Label="Show inactive" />
+                    </MudStack>
+                    <MudTable T="PartAdminDto" Items="FilteredParts" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                              OnRowClick="args => OpenPart(args.Item!)" RowClassFunc="PartRowClass" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>Part no</MudTh>
+                            <MudTh>Name</MudTh>
+                            <MudTh>Customer</MudTh>
+                            <MudTh Style="text-align:right">CTQs</MudTh>
+                            <MudTh>Running on</MudTh>
+                            <MudTh></MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Part no" Style="white-space:nowrap;font-weight:600">@context.PartNo</MudTd>
+                            <MudTd DataLabel="Name">@context.PartName <span class="spc-muted spc-small">@context.CarModel</span></MudTd>
+                            <MudTd DataLabel="Customer">@context.CustomerCode</MudTd>
+                            <MudTd DataLabel="CTQs" Style="text-align:right">
+                                <MudLink Href="@($"ctq?partId={context.PartId}")" @onclick:stopPropagation="true">@context.CtqCount</MudLink>
+                            </MudTd>
+                            <MudTd DataLabel="Running on">
+                                @foreach (var m in context.RunningOn) { <span class="spc-tag">@m</span> }
+                            </MudTd>
+                            <MudTd>
+                                @if (!context.IsActive) { <span class="spc-tag">Inactive</span> }
+                                else if (!context.IsSpcTarget) { <span class="spc-tag">Not SPC</span> }
+                            </MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </MudItem>
+
+                @if (_p is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_p.PartId is null ? "New part" : _p.PartNo)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _p = null" aria-label="Close" />
+                            </MudStack>
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="7"><MudTextField @bind-Value="_p.PartNo" Label="Part no" Placeholder="84710-N9100" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="5"><MudTextField @bind-Value="_p.CustomerCode" Label="Customer" Placeholder="HMMA" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="12"><MudTextField @bind-Value="_p.PartName" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="7"><MudTextField @bind-Value="_p.CarModel" Label="Car model" Placeholder="Tucson (NX4)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="5"><MudTextField @bind-Value="_p.ExternalCode" Label="SIS code" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="6"><MudSwitch T="bool" @bind-Value="_p.IsSpcTarget" Color="Color.Primary" Label="SPC target" ReadOnly="!Session.IsManager" /></MudItem>
+                                <MudItem xs="6"><MudSwitch T="bool" @bind-Value="_p.IsActive" Color="Color.Primary" Label="Active" ReadOnly="!Session.IsManager" /></MudItem>
+                            </MudGrid>
+                            @if (Session.IsManager)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="SavePartAsync" Disabled="_busy">Save</MudButton>
+                            }
+                            @if (_p.PartId is { } pid)
+                            {
+                                <MudDivider Class="my-4" />
+                                <MudButton Variant="Variant.Text" Href="@($"ctq?partId={pid}")" EndIcon="@Icons.Material.Filled.ArrowForward" Class="px-0">Open the CTQ control plan for this part</MudButton>
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+
+        <MudTabPanel Text="QR labels">
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="mb-3 spc-noprint">
+                <MudChipSet T="string" @bind-SelectedValue="_labelLine" SelectionMode="SelectionMode.SingleSelection" CheckMark="true" Variant="Variant.Outlined">
+                    <MudChip T="string" Value="@("")" Text="All lines" />
+                    @foreach (var l in _lines) { <MudChip T="string" Value="l.LineCode" Text="@l.LineCode" /> }
+                </MudChipSet>
+                <MudText Typo="Typo.caption" Color="Color.Secondary">Laminated 60 × 70 mm labels. Stick on the operator side of the machine, at tablet height.</MudText>
+            </MudStack>
+            <div class="spc-qrsheet">
+                @foreach (var m in LabelMachines)
+                {
+                    <div class="spc-qrlabel">
+                        <div class="spc-qrlabel__brand">Seoyon E-hwa Auburn · SPC inspection</div>
+                        <div class="spc-qrlabel__code">@((MarkupString)Qr(m.QrCode))</div>
+                        <div class="spc-qrlabel__machine">@m.MachineCode</div>
+                        <div class="spc-qrlabel__name">@m.MachineName</div>
+                        <div class="spc-qrlabel__hint">Scan with the inspection tablet · @m.QrCode</div>
+                    </div>
+                }
+            </div>
+        </MudTabPanel>
+    </MudTabs>
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private sealed class MachineForm
+    {
+        public int? MachineId { get; set; }
+        public int LineId { get; set; }
+        public string? MachineCode { get; set; }
+        public string? MachineName { get; set; }
+        public int? Tonnage { get; set; }
+        public string? ExternalCode { get; set; }
+        public int DisplayOrder { get; set; }
+        public bool IsSpcTarget { get; set; } = true;
+        public bool IsActive { get; set; } = true;
+    }
+
+    private sealed class PartForm
+    {
+        public int? PartId { get; set; }
+        public string? PartNo { get; set; }
+        public string? PartName { get; set; }
+        public string? CustomerCode { get; set; }
+        public string? CarModel { get; set; }
+        public string? ExternalCode { get; set; }
+        public bool IsSpcTarget { get; set; } = true;
+        public bool IsActive { get; set; } = true;
+    }
+
+    private readonly TableGroupDefinition<MachineAdminDto> _byLine = new() { Indentation = false, Expandable = false, Selector = m => m.LineCode };
+    private readonly Dictionary<string, string> _qrCache = new();
+
+    private IReadOnlyList<LineDto> _lines = [];
+    private IReadOnlyList<MachineAdminDto> _machines = [];
+    private IReadOnlyList<PartAdminDto> _parts = [];
+    private IReadOnlyList<RunAdminDto> _runs = [];
+    private MachineForm? _m;
+    private PartForm? _p;
+    private PartAdminDto? _runPart;
+    private string? _runMold;
+    private int? _runCav = 1;
+    private bool _runReplace = true;
+    private string? _partQuery;
+    private bool _showInactiveParts;
+    private string? _labelLine = "";
+    private int? _onlyLabel;
+    private int _tab;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private DateTimeOffset _loadedAt;
+
+    private MachineAdminDto? Selected => _machines.FirstOrDefault(x => x.MachineId == _m?.MachineId);
+
+    private int Silent => _machines.Count(IsSilent);
+
+    private static bool IsSilent(MachineAdminDto m)
+        => m.IsActive && m.OpenRuns.Count > 0 && (m.LastInspectionAt is null || DateTimeOffset.UtcNow - m.LastInspectionAt > TimeSpan.FromHours(1));
+
+    private IEnumerable<PartAdminDto> FilteredParts => _parts.Where(p =>
+        (_showInactiveParts || p.IsActive) &&
+        (string.IsNullOrWhiteSpace(_partQuery) || $"{p.PartNo} {p.PartName} {p.CarModel} {p.CustomerCode}".Contains(_partQuery.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private IReadOnlyList<MachineAdminDto> LabelMachines => _machines
+        .Where(m => m.IsActive && (_onlyLabel is null ? string.IsNullOrEmpty(_labelLine) || m.LineCode == _labelLine : m.MachineId == _onlyLabel))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _tab = Tab switch { "parts" => 1, "labels" => 2, _ => 0 };
+        if (!Session.IsSignedIn)
+            return;
+        if (!Session.IsManager)
+        {
+            _error = "Master data is for QA managers and admins.";
+            _loading = false;
+            return;
+        }
+        try
+        {
+            _lines = await Data.GetLinesAsync();
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        _loading = false;
+        Live.Changed += OnLive;
+    }
+
+    private async Task LoadAsync()
+    {
+        _machines = await Data.GetMachinesAdminAsync();
+        _parts = await Data.GetPartsAdminAsync();
+        _loadedAt = DateTimeOffset.UtcNow;
+    }
+
+    private string Qr(string text)
+    {
+        if (!_qrCache.TryGetValue(text, out var svg))
+            _qrCache[text] = svg = QrCode.Encode(text).ToSvg();
+        return svg;
+    }
+
+    // ---------------------------------------------------------------- 설비
+
+    private void NewMachine()
+    {
+        _m = new MachineForm { LineId = _lines.FirstOrDefault()?.LineId ?? 0, DisplayOrder = _machines.Count + 1 };
+        _runs = [];
+    }
+
+    private async Task OpenMachine(MachineAdminDto x)
+    {
+        _m = new MachineForm
+        {
+            MachineId = x.MachineId, LineId = x.LineId, MachineCode = x.MachineCode, MachineName = x.MachineName, Tonnage = x.Tonnage,
+            ExternalCode = x.ExternalCode, DisplayOrder = x.DisplayOrder, IsSpcTarget = x.IsSpcTarget, IsActive = x.IsActive,
+        };
+        _runPart = null;
+        _runMold = null;
+        _runCav = x.OpenRuns.FirstOrDefault()?.CavityCount ?? 1;
+        _runs = await Safe(() => Data.GetRunsAsync(x.MachineId)) ?? [];
+    }
+
+    private Task SaveMachineAsync() => RunAsync(async () =>
+    {
+        var id = await Data.SaveMachineAsync(new MachineSaveRequest(_m!.MachineId, _m.LineId, _m.MachineCode ?? "", _m.MachineName ?? "", _m.Tonnage,
+            _m.ExternalCode, _m.DisplayOrder, _m.IsSpcTarget, _m.IsActive));
+        await LoadAsync();
+        if (_machines.FirstOrDefault(x => x.MachineId == id) is { } saved)
+            await OpenMachine(saved);
+    }, "Machine saved.");
+
+    private Task<IEnumerable<PartAdminDto>> SearchParts(string? q, CancellationToken _)
+        => Task.FromResult(_parts.Where(p => p.IsActive && (string.IsNullOrWhiteSpace(q) || $"{p.PartNo} {p.PartName} {p.CarModel}".Contains(q, StringComparison.OrdinalIgnoreCase))));
+
+    private Task StartRunAsync() => RunAsync(async () =>
+    {
+        await Data.StartRunAsync(new StartRunRequest(_m!.MachineId!.Value, _runPart!.PartId, _runMold, _runCav, _runReplace));
+        await LoadAsync();
+        if (Selected is { } sel)
+            await OpenMachine(sel);
+    }, "Part started. Tablets pick it up on the next scan.");
+
+    private Task EndRunAsync(RunAdminDto r) => RunAsync(async () =>
+    {
+        await Data.EndRunAsync(r.RunId);
+        await LoadAsync();
+        if (Selected is { } sel)
+            await OpenMachine(sel);
+    }, $"{r.PartNo} ended on {r.MachineCode}.");
+
+    private string MachineRowClass(MachineAdminDto m, int _) => "is-link" + (m.MachineId == _m?.MachineId ? " is-selected" : "") + (m.IsActive ? "" : " is-inactive");
+
+    // ---------------------------------------------------------------- 품번
+
+    private void NewPart() => _p = new PartForm();
+
+    private void OpenPart(PartAdminDto x) => _p = new PartForm
+    {
+        PartId = x.PartId, PartNo = x.PartNo, PartName = x.PartName, CustomerCode = x.CustomerCode, CarModel = x.CarModel,
+        ExternalCode = x.ExternalCode, IsSpcTarget = x.IsSpcTarget, IsActive = x.IsActive,
+    };
+
+    private Task SavePartAsync() => RunAsync(async () =>
+    {
+        var id = await Data.SavePartAsync(new PartSaveRequest(_p!.PartId, _p.PartNo ?? "", _p.PartName ?? "", _p.CustomerCode, _p.CarModel, _p.ExternalCode,
+            _p.IsSpcTarget, _p.IsActive));
+        await LoadAsync();
+        if (_parts.FirstOrDefault(x => x.PartId == id) is { } saved)
+            OpenPart(saved);
+    }, "Part saved.");
+
+    private string PartRowClass(PartAdminDto p, int _) => "is-link" + (p.PartId == _p?.PartId ? " is-selected" : "") + (p.IsActive ? "" : " is-inactive");
+
+    // ---------------------------------------------------------------- 라벨 인쇄
+
+    private async Task PrintAsync()
+    {
+        _onlyLabel = null;
+        await JS.InvokeVoidAsync("print");
+    }
+
+    private async Task PrintOneAsync(MachineAdminDto m)
+    {
+        _onlyLabel = m.MachineId;
+        _tab = 2;
+        StateHasChanged();
+        await Task.Delay(150);
+        await JS.InvokeVoidAsync("print");
+        _onlyLabel = null;
+    }
+
+    // ---------------------------------------------------------------- 공통
+
+    private async Task<T?> Safe<T>(Func<Task<T>> call)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+            return default;
+        }
+    }
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>새 검사가 들어오면 "마지막 검사" 열만 새로 (최소 10초 간격). 편집 중인 폼은 건드리지 않는다</summary>
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind != LiveUpdateKind.Inspection || DateTimeOffset.UtcNow - _loadedAt < TimeSpan.FromSeconds(10))
+            return;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                _machines = await Data.GetMachinesAdminAsync();
+                _loadedAt = DateTimeOffset.UtcNow;
+                StateHasChanged();
+            }
+            catch (SpcDataException)
+            {
+            }
+        });
+    }
+
+    public void Dispose() => Live.Changed -= OnLive;
+}

@@ -1,0 +1,476 @@
+﻿@page "/ctq"
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>CTQ control plan · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* W-09 CTQ 컨트롤플랜 (FR-MD-03) + 판정 임계값 (FR-MD-06). 관리한계는 /limits 에서 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">CTQ control plan</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+            @if (_tab == 0)
+            {
+                <MudAutocomplete T="PartAdminDto" Value="_part" ValueChanged="PartChangedAsync" Label="Part" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true"
+                                 SearchFunc="SearchParts" ToStringFunc="@(p => p is null ? "" : $"{p.PartNo} — {p.PartName}")" MaxItems="30" Style="min-width:340px" ResetValueOnEmptyText="false" />
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="NewCtq" Disabled="@(!Session.IsManager || _part is null)">New CTQ</MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Add" OnClick="NewOverride" Disabled="!Session.IsManager">Add override</MudButton>
+            }
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="true" Outlined="true" PanelClass="pt-3">
+        <MudTabPanel Text="Control plan">
+            @if (_part is not null)
+            {
+                <MudPaper Outlined="true" Class="pa-3 mb-3">
+                    <div class="spc-facts spc-facts--row">
+                        <div><span>Part</span><strong>@_part.PartNo</strong></div>
+                        <div><span>Name</span><strong>@_part.PartName</strong></div>
+                        <div><span>Customer</span><strong>@(_part.CustomerCode ?? "—")</strong></div>
+                        <div><span>Car</span><strong>@(_part.CarModel ?? "—")</strong></div>
+                        <div><span>Running on</span><strong>@(_part.RunningOn.Count == 0 ? "—" : string.Join(", ", _part.RunningOn))</strong></div>
+                        <div><span>CTQs</span><strong>@_ctqs.Count(c => c.IsActive) active</strong></div>
+                    </div>
+                </MudPaper>
+            }
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_c is null ? 12 : 7)">
+                    <MudTable T="CtqAdminDto" Items="_ctqs" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                              OnRowClick="args => OpenCtq(args.Item!)" RowClassFunc="CtqRowClass" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>CTQ</MudTh>
+                            <MudTh>Spec (LSL · target · USL)</MudTh>
+                            <MudTh>Chart</MudTh>
+                            <MudTh>Every</MudTh>
+                            <MudTh>Source · gauge</MudTh>
+                            <MudTh>Limits</MudTh>
+                            <MudTh Style="text-align:right">Subgroups 30 d</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="CTQ">
+                                <div style="font-weight:600">@context.CtqCode</div>
+                                <div class="spc-muted spc-small">@context.CtqName@(context.CtqNameLocal is null ? "" : $" · {context.CtqNameLocal}")</div>
+                            </MudTd>
+                            <MudTd DataLabel="Spec" Class="spc-spec">
+                                @SpcFormat.Num(context.Lsl, context.DecimalPlaces) · <strong>@SpcFormat.Num(context.TargetValue, context.DecimalPlaces)</strong> · @SpcFormat.Num(context.Usl, context.DecimalPlaces) @context.Unit
+                            </MudTd>
+                            <MudTd DataLabel="Chart" Style="white-space:nowrap">@SpcFormat.ChartTypeName(context.ChartType) · n=@context.SubgroupSize@(context.PerCavity ? " · per cavity" : "")</MudTd>
+                            <MudTd DataLabel="Every" Style="white-space:nowrap">@Interval(context.SampleIntervalMin)</MudTd>
+                            <MudTd DataLabel="Source">@SourceName(context.DataSource) <span class="spc-muted spc-small">@context.Gauge</span></MudTd>
+                            <MudTd DataLabel="Limits">
+                                @if (context.HasApprovedLimit)
+                                {
+                                    <MudLink Href="@($"limits?ctqId={context.CtqId}")" @onclick:stopPropagation="true">Approved</MudLink>
+                                }
+                                else
+                                {
+                                    <MudLink Href="@($"limits?ctqId={context.CtqId}")" Color="Color.Warning" @onclick:stopPropagation="true">None yet</MudLink>
+                                }
+                            </MudTd>
+                            <MudTd DataLabel="Subgroups 30 d" Style="text-align:right">
+                                @SpcFormat.Count(context.SubgroupsLast30d)
+                                @if (!context.IsActive) { <span class="spc-tag ml-1">Inactive</span> }
+                            </MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent>
+                            <MudText Class="pa-4" Color="Color.Secondary">@(_part is null ? "Pick a part." : "No CTQs for this part yet.")</MudText>
+                        </NoRecordsContent>
+                    </MudTable>
+                </MudItem>
+
+                @if (_c is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_c.CtqId is null ? "New CTQ" : _c.CtqCode)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _c = null" aria-label="Close" />
+                            </MudStack>
+                            @if (_c.Locked)
+                            {
+                                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Text" Class="my-1 px-0">
+                                    Approved limits exist, so n and the chart type are locked. Spec changes apply to new measurements only.
+                                </MudAlert>
+                            }
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="5"><MudTextField @bind-Value="_c.CtqCode" Label="Code" Placeholder="H-RIB" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="7">
+                                    <MudSelect T="string" @bind-Value="_c.CtqType" Label="Type" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO">
+                                        <MudSelectItem T="string" Value="@("WEIGHT")">Weight</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("DIMENSION")">Dimension</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("OTHER")">Other</MudSelectItem>
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="6"><MudTextField @bind-Value="_c.CtqName" Label="Name (English)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="6"><MudTextField @bind-Value="_c.CtqNameLocal" Label="Name (Korean)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+
+                                <MudItem xs="3"><MudTextField @bind-Value="_c.Unit" Label="Unit" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="3"><MudNumericField T="int" @bind-Value="_c.DecimalPlaces" Label="Decimals" Min="0" Max="6" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="6"><MudTextField @bind-Value="_c.Gauge" Label="Gauge" Placeholder="Height gauge" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+
+                                <MudItem xs="4"><MudNumericField T="decimal?" @bind-Value="_c.Lsl" Label="LSL" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="4"><MudNumericField T="decimal?" @bind-Value="_c.TargetValue" Label="Target" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="4"><MudNumericField T="decimal?" @bind-Value="_c.Usl" Label="USL" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" ReadOnly="RO" /></MudItem>
+
+                                <MudItem xs="6">
+                                    <MudSelect T="string" Value="_c.ChartType" ValueChanged="ChartChanged" Label="Chart" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="@(RO || _c.Locked)">
+                                        <MudSelectItem T="string" Value="@("I_MR")">I-MR (n = 1)</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("XBAR_R")">X̄-R (n = 2–10)</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("XBAR_S")">X̄-S (n > 10)</MudSelectItem>
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="3"><MudNumericField T="int" @bind-Value="_c.SubgroupSize" Label="n" Min="1" Max="25" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="@(RO || _c.Locked || _c.ChartType == "I_MR")" /></MudItem>
+                                <MudItem xs="3"><MudNumericField T="int?" @bind-Value="_c.SampleIntervalMin" Label="Every (min)" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+
+                                <MudItem xs="6">
+                                    <MudSelect T="string" @bind-Value="_c.DataSource" Label="Data source" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO">
+                                        <MudSelectItem T="string" Value="@("TABLET")">Tablet</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("MES")">MES (automatic)</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("BOTH")">MES + tablet</MudSelectItem>
+                                    </MudSelect>
+                                </MudItem>
+                                <MudItem xs="3"><MudNumericField T="int" @bind-Value="_c.DisplayOrder" Label="Order" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="3" Class="d-flex align-center"><MudSwitch T="bool" @bind-Value="_c.IsActive" Color="Color.Primary" Label="Active" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="12"><MudCheckBox T="bool" @bind-Value="_c.PerCavity" Label="Separate chart per cavity" Dense="true" ReadOnly="RO" /></MudItem>
+                            </MudGrid>
+                            <SpecBar Lsl="_c.Lsl" Usl="_c.Usl" Target="_c.TargetValue" />
+                            @if (Session.IsManager)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="SaveCtqAsync" Disabled="_busy">Save</MudButton>
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+
+        <MudTabPanel Text="Thresholds">
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">
+                The most specific value wins: part, then machine, then line, then the plant default. Changes apply from the next evaluation.
+            </MudText>
+            <MudGrid Spacing="3">
+                <MudItem xs="12" lg="@(_t is null ? 12 : 7)">
+                    <MudTable T="ThresholdDto" Items="_thresholds" Hover="true" Dense="true" Outlined="true" Elevation="0" GroupBy="_byCode"
+                              GroupHeaderStyle="background:var(--mud-palette-background-gray)" OnRowClick="args => OpenThreshold(args.Item!)" RowClassFunc="ThresholdRowClass">
+                        <HeaderContent>
+                            <MudTh>Scope</MudTh>
+                            <MudTh Style="text-align:right">Value</MudTh>
+                            <MudTh>Note</MudTh>
+                        </HeaderContent>
+                        <GroupHeaderTemplate>
+                            <MudTh colspan="3"><strong>@context.Key</strong> <span class="spc-muted spc-small">@Describe(context.Key)</span></MudTh>
+                        </GroupHeaderTemplate>
+                        <RowTemplate>
+                            <MudTd DataLabel="Scope">@Scope(context)</MudTd>
+                            <MudTd DataLabel="Value" Style="text-align:right;font-weight:600;white-space:nowrap">@ValueText(context.Value, context.Unit)</MudTd>
+                            <MudTd DataLabel="Note" Class="spc-muted">@context.Note</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </MudItem>
+
+                @if (_t is not null)
+                {
+                    <MudItem xs="12" lg="5">
+                        <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                                <MudText Typo="Typo.h6" Style="font-weight:700">@(_t.ThresholdId is null ? "New override" : _t.ThresholdCode)</MudText>
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _t = null" aria-label="Close" />
+                            </MudStack>
+                            <MudGrid Spacing="2" Class="mt-1">
+                                @if (_t.ThresholdId is null)
+                                {
+                                    <MudItem xs="12">
+                                        <MudSelect T="string" @bind-Value="_t.ThresholdCode" Label="Threshold" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                            @foreach (var c in _codes) { <MudSelectItem T="string" Value="c.ThresholdCode">@c.ThresholdCode</MudSelectItem> }
+                                        </MudSelect>
+                                    </MudItem>
+                                    <MudItem xs="5">
+                                        <MudSelect T="string" @bind-Value="_t.ScopeKind" Label="Applies to" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                            <MudSelectItem T="string" Value="@("LINE")">Line</MudSelectItem>
+                                            <MudSelectItem T="string" Value="@("MACHINE")">Machine</MudSelectItem>
+                                            <MudSelectItem T="string" Value="@("PART")">Part</MudSelectItem>
+                                        </MudSelect>
+                                    </MudItem>
+                                    <MudItem xs="7">
+                                        @if (_t.ScopeKind == "LINE")
+                                        {
+                                            <MudSelect T="int?" @bind-Value="_t.LineId" Label="Line" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                                @foreach (var l in _lines) { <MudSelectItem T="int?" Value="l.LineId">@l.LineCode</MudSelectItem> }
+                                            </MudSelect>
+                                        }
+                                        else if (_t.ScopeKind == "MACHINE")
+                                        {
+                                            <MudSelect T="int?" @bind-Value="_t.MachineId" Label="Machine" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                                @foreach (var m in _machines.Where(m => m.IsActive)) { <MudSelectItem T="int?" Value="m.MachineId">@m.MachineCode</MudSelectItem> }
+                                            </MudSelect>
+                                        }
+                                        else
+                                        {
+                                            <MudSelect T="int?" @bind-Value="_t.PartId" Label="Part" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                                @foreach (var p in _parts.Where(p => p.IsActive)) { <MudSelectItem T="int?" Value="p.PartId">@p.PartNo</MudSelectItem> }
+                                            </MudSelect>
+                                        }
+                                    </MudItem>
+                                }
+                                else
+                                {
+                                    <MudItem xs="12"><MudText Typo="Typo.body2">@_t.ScopeText</MudText></MudItem>
+                                }
+                                <MudItem xs="5"><MudNumericField T="decimal" @bind-Value="_t.Value" Label="@($"Value ({UnitOf(_t.ThresholdCode)})")" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true" ReadOnly="RO" /></MudItem>
+                                <MudItem xs="7"><MudTextField @bind-Value="_t.Note" Label="Reason / note" Placeholder="Customer request, PPAP …" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="RO" /></MudItem>
+                            </MudGrid>
+                            @if (Session.IsManager)
+                            {
+                                <MudStack Row="true" Spacing="2" Class="mt-2">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveThresholdAsync" Disabled="_busy">Save</MudButton>
+                                    @if (_t.ThresholdId is not null && !_t.IsDefault)
+                                    {
+                                        <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="DeleteThresholdAsync" Disabled="_busy">Remove override</MudButton>
+                                    }
+                                </MudStack>
+                            }
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        </MudTabPanel>
+    </MudTabs>
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "partId")] public int? PartId { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private sealed class CtqForm
+    {
+        public int? CtqId { get; set; }
+        public string? CtqCode { get; set; }
+        public string? CtqName { get; set; }
+        public string? CtqNameLocal { get; set; }
+        public string CtqType { get; set; } = "DIMENSION";
+        public string? Unit { get; set; } = "mm";
+        public int DecimalPlaces { get; set; } = 2;
+        public decimal? TargetValue { get; set; }
+        public decimal? Lsl { get; set; }
+        public decimal? Usl { get; set; }
+        public int SubgroupSize { get; set; } = 5;
+        public string ChartType { get; set; } = "XBAR_R";
+        public int? SampleIntervalMin { get; set; } = 120;
+        public string DataSource { get; set; } = "TABLET";
+        public bool PerCavity { get; set; }
+        public string? Gauge { get; set; }
+        public int DisplayOrder { get; set; }
+        public bool IsActive { get; set; } = true;
+        public bool Locked { get; set; }
+    }
+
+    private sealed class ThresholdForm
+    {
+        public int? ThresholdId { get; set; }
+        public string ThresholdCode { get; set; } = "";
+        public string ScopeKind { get; set; } = "MACHINE";
+        public int? LineId { get; set; }
+        public int? MachineId { get; set; }
+        public int? PartId { get; set; }
+        public decimal Value { get; set; }
+        public string? Note { get; set; }
+        public string ScopeText { get; set; } = "";
+        public bool IsDefault { get; set; }
+    }
+
+    private readonly TableGroupDefinition<ThresholdDto> _byCode = new() { Indentation = false, Expandable = false, Selector = t => t.ThresholdCode };
+
+    private IReadOnlyList<LineDto> _lines = [];
+    private IReadOnlyList<PartAdminDto> _parts = [];
+    private IReadOnlyList<MachineAdminDto> _machines = [];
+    private IReadOnlyList<CtqAdminDto> _ctqs = [];
+    private IReadOnlyList<ThresholdCodeDto> _codes = [];
+    private IReadOnlyList<ThresholdDto> _thresholds = [];
+    private PartAdminDto? _part;
+    private CtqForm? _c;
+    private ThresholdForm? _t;
+    private int _tab;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+
+    private bool RO => !Session.IsManager;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _tab = Tab == "thresholds" ? 1 : 0;
+        if (!Session.IsSignedIn)
+            return;
+        if (!Session.IsManager)
+        {
+            _error = "Master data is for QA managers and admins.";
+            _loading = false;
+            return;
+        }
+        try
+        {
+            _lines = await Data.GetLinesAsync();
+            _parts = (await Data.GetPartsAdminAsync()).Where(p => p.IsActive).ToList();
+            _machines = await Data.GetMachinesAdminAsync();
+            _codes = await Data.GetThresholdCodesAsync();
+            _thresholds = await Data.GetThresholdsAsync();
+            _part = _parts.FirstOrDefault(p => p.PartId == PartId) ?? _parts.FirstOrDefault(p => p.IsSpcTarget && p.RunningOn.Count > 0) ?? _parts.FirstOrDefault();
+            await LoadCtqsAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        _loading = false;
+    }
+
+    private async Task LoadCtqsAsync()
+    {
+        _ctqs = _part is null ? [] : await Data.GetCtqsAdminAsync(_part.PartId);
+    }
+
+    private Task<IEnumerable<PartAdminDto>> SearchParts(string? q, CancellationToken _)
+        => Task.FromResult(_parts.Where(p => string.IsNullOrWhiteSpace(q) || p == _part || $"{p.PartNo} {p.PartName} {p.CarModel}".Contains(q, StringComparison.OrdinalIgnoreCase)));
+
+    private async Task PartChangedAsync(PartAdminDto? p)
+    {
+        if (p is null)
+            return;
+        _part = p;
+        _c = null;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameter("partId", p.PartId), replace: true);
+        try
+        {
+            await LoadCtqsAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    // ---------------------------------------------------------------- CTQ
+
+    private void NewCtq() => _c = new CtqForm { DisplayOrder = _ctqs.Count + 1 };
+
+    private void OpenCtq(CtqAdminDto x) => _c = new CtqForm
+    {
+        CtqId = x.CtqId, CtqCode = x.CtqCode, CtqName = x.CtqName, CtqNameLocal = x.CtqNameLocal, CtqType = x.CtqType, Unit = x.Unit,
+        DecimalPlaces = x.DecimalPlaces, TargetValue = x.TargetValue, Lsl = x.Lsl, Usl = x.Usl, SubgroupSize = x.SubgroupSize, ChartType = x.ChartType,
+        SampleIntervalMin = x.SampleIntervalMin, DataSource = x.DataSource, PerCavity = x.PerCavity, Gauge = x.Gauge, DisplayOrder = x.DisplayOrder,
+        IsActive = x.IsActive, Locked = x.HasApprovedLimit,
+    };
+
+    private void ChartChanged(string chart)
+    {
+        _c!.ChartType = chart;
+        _c.SubgroupSize = chart switch { "I_MR" => 1, "XBAR_S" => Math.Max(11, _c.SubgroupSize), _ => _c.SubgroupSize is < 2 or > 10 ? 5 : _c.SubgroupSize };
+    }
+
+    private Task SaveCtqAsync() => RunAsync(async () =>
+    {
+        var id = await Data.SaveCtqAsync(new CtqSaveRequest(_c!.CtqId, _part!.PartId, _c.CtqCode ?? "", _c.CtqName ?? "", _c.CtqNameLocal, _c.CtqType, _c.Unit ?? "",
+            _c.DecimalPlaces, _c.TargetValue, _c.Lsl, _c.Usl, _c.SubgroupSize, _c.ChartType, _c.SampleIntervalMin, _c.DataSource, _c.PerCavity, _c.Gauge,
+            _c.DisplayOrder, _c.IsActive));
+        await LoadCtqsAsync();
+        if (_ctqs.FirstOrDefault(x => x.CtqId == id) is { } saved)
+            OpenCtq(saved);
+    }, "CTQ saved. Tablets get it on their next sync.");
+
+    private string CtqRowClass(CtqAdminDto c, int _) => "is-link" + (c.CtqId == _c?.CtqId ? " is-selected" : "") + (c.IsActive ? "" : " is-inactive");
+
+    private static string Interval(int? min) => min switch { null => "—", < 60 => $"{min} min", _ when min % 60 == 0 => $"{min / 60} h", _ => $"{min} min" };
+
+    private static string SourceName(string s) => s switch { "MES" => "MES", "TABLET" => "Tablet", _ => "MES + tablet" };
+
+    // ---------------------------------------------------------------- 임계값
+
+    private void NewOverride() => _t = new ThresholdForm { ThresholdCode = _codes.FirstOrDefault()?.ThresholdCode ?? "", Value = 1 };
+
+    private void OpenThreshold(ThresholdDto x) => _t = new ThresholdForm
+    {
+        ThresholdId = x.ThresholdId, ThresholdCode = x.ThresholdCode, LineId = x.LineId, MachineId = x.MachineId, PartId = x.PartId, Value = x.Value,
+        Note = x.Note, ScopeText = Scope(x), IsDefault = x.LineId is null && x.MachineId is null && x.PartId is null,
+    };
+
+    private Task SaveThresholdAsync() => RunAsync(async () =>
+    {
+        var t = _t!;
+        int? line = t.ThresholdId is null ? (t.ScopeKind == "LINE" ? t.LineId : null) : t.LineId;
+        int? machine = t.ThresholdId is null ? (t.ScopeKind == "MACHINE" ? t.MachineId : null) : t.MachineId;
+        int? part = t.ThresholdId is null ? (t.ScopeKind == "PART" ? t.PartId : null) : t.PartId;
+        if (t.ThresholdId is null && line is null && machine is null && part is null)
+            throw new SpcDataException(400, "validation", "Pick the line, machine or part this value applies to.");
+        await Data.SaveThresholdAsync(new ThresholdSaveRequest(t.ThresholdId, t.ThresholdCode, line, machine, part, t.Value, t.Note));
+        _thresholds = await Data.GetThresholdsAsync();
+        _t = null;
+    }, "Threshold saved.");
+
+    private Task DeleteThresholdAsync() => RunAsync(async () =>
+    {
+        await Data.DeleteThresholdAsync(_t!.ThresholdId!.Value);
+        _thresholds = await Data.GetThresholdsAsync();
+        _t = null;
+    }, "Override removed. The broader value applies again.");
+
+    private string ThresholdRowClass(ThresholdDto t, int _) => "is-link" + (t.ThresholdId == _t?.ThresholdId ? " is-selected" : "");
+
+    private static string Scope(ThresholdDto t)
+        => t.PartNo is not null ? $"Part {t.PartNo}" + (t.MachineCode is null ? "" : $" on {t.MachineCode}")
+           : t.MachineCode is not null ? $"Machine {t.MachineCode}"
+           : t.LineCode is not null ? $"Line {t.LineCode}"
+           : "Plant default";
+
+    private string? Describe(object? key) => key switch
+    {
+        "CPK_TARGET" => "Cpk below this is red and raises an alarm",
+        "CPK_WARN" => "Cpk between the target and this is amber (watch)",
+        "DEFECT_RATE_TARGET" => "Daily defect rate above this is red and raises an alarm",
+        "SURGE_COUNT" => "Same machine and defect this many times inside the window raises a surge alarm",
+        "SURGE_WINDOW_MIN" => "Window for the defect surge rule",
+        "MIN_SUBGROUPS_LIMIT" => "Subgroups needed before control limits can be calculated",
+        "TV_ROTATE_SEC" => "TV 5-panel rotation interval",
+        _ => _codes.FirstOrDefault(c => c.ThresholdCode == key as string)?.Description,
+    };
+
+    private string UnitOf(string code) =>_codes.FirstOrDefault(c => c.ThresholdCode == code)?.Unit ?? "";
+
+    private static string ValueText(decimal v, string unit) => unit switch
+    {
+        "pct" => $"{v:0.##} %",
+        "ratio" => v.ToString("0.00"),
+        "min" => $"{v:0} min",
+        "sec" => $"{v:0} s",
+        "ea" => $"{v:0}",
+        _ => $"{v:0.##} {unit}",
+    };
+
+    private async Task RunAsync(Func<Task> action, string done)
+    {
+        _busy = true;
+        try
+        {
+            await action();
+            Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

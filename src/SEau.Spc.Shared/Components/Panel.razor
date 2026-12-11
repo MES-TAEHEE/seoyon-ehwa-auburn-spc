@@ -1,0 +1,30 @@
+@* 대시보드·상세 화면의 카드: 번호(선택) + 제목 + 오른쪽 동작 + 본문 *@
+<MudPaper Outlined="true" Class="@("pa-4 spc-panel " + Class)" Style="@Style">
+    <div class="spc-panel__head">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-grow-1" Style="min-width:0">
+            @if (Number is not null)
+            {
+                <span class="spc-panel__num">@Number</span>
+            }
+            <MudStack Spacing="0" Style="min-width:0">
+                <MudText Typo="Typo.subtitle1" Style="font-weight:600" Class="text-truncate">@Title</MudText>
+                @if (Subtitle is not null)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="text-truncate">@Subtitle</MudText>
+                }
+            </MudStack>
+        </MudStack>
+        @Actions
+    </div>
+    <div class="spc-panel__body">@ChildContent</div>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public int? Number { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public string? Style { get; set; }
+}

@@ -1,0 +1,252 @@
+﻿@page "/inspections"
+@implements IDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject UserSession Session
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<PageTitle>Inspection history · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 검사 이력: 생산일자·설비별 목록 → 상세(측정값·불량·정정 이력) → 무효 처리(관리자, 또는 본인 30분 이내) *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Inspection history</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+            <MudSelect T="int?" Value="_machineId" ValueChanged="MachineChangedAsync" Label="Machine" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" Style="width:200px" Clearable="true">
+                @foreach (var m in _machines)
+                {
+                    <MudSelectItem T="int?" Value="m.MachineId">@m.MachineCode</MudSelectItem>
+                }
+            </MudSelect>
+            <MudDatePicker Date="_date" DateChanged="DateChangedAsync" Label="Production date" Variant="Variant.Outlined" Margin="Margin.Dense"
+                           DateFormat="yyyy-MM-dd" Clearable="true" Style="width:170px" Editable="true" />
+            <MudSwitch T="bool" Value="_mine" ValueChanged="MineChangedAsync" Color="Color.Primary" Label="Only mine" />
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    <MudGrid Spacing="3">
+        <MudItem xs="12" lg="@(_detail is null ? 12 : 7)">
+            <MudTable T="InspectionSummaryDto" Items="_rows" Loading="_loading" Hover="true" Dense="true" Outlined="true" Elevation="0"
+                      OnRowClick="args => OpenAsync(args.Item!.InspectionId)" RowClassFunc="RowClass" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>Inspected</MudTh>
+                    <MudTh>Machine</MudTh>
+                    <MudTh>Part</MudTh>
+                    <MudTh>Type</MudTh>
+                    <MudTh Style="text-align:right">Values</MudTh>
+                    <MudTh Style="text-align:right;white-space:nowrap">Out of spec</MudTh>
+                    <MudTh Style="text-align:right">Defects</MudTh>
+                    <MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Inspected" Style="white-space:nowrap">@SpcFormat.Time(context.InspectedAt)</MudTd>
+                    <MudTd DataLabel="Machine" Style="white-space:nowrap">@context.MachineCode</MudTd>
+                    <MudTd DataLabel="Part" Style="white-space:nowrap">@context.PartNo</MudTd>
+                    <MudTd DataLabel="Type">@SpcFormat.ProductionTypeName(context.ProductionType)</MudTd>
+                    <MudTd DataLabel="Values" Style="text-align:right">@context.MeasurementCount</MudTd>
+                    <MudTd DataLabel="Out of spec" Style="text-align:right">
+                        @if (context.OutOfSpecCount > 0) { <span class="spc-tag spc-tag--critical">@context.OutOfSpecCount</span> } else { <span>0</span> }
+                    </MudTd>
+                    <MudTd DataLabel="Defects" Style="text-align:right">@context.DefectQty</MudTd>
+                    <MudTd>@if (context.IsVoided) { <span class="spc-tag">Voided</span> }</MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText Class="pa-4" Color="Color.Secondary">No inspections match.</MudText>
+                </NoRecordsContent>
+                <PagerContent>
+                    <MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" />
+                </PagerContent>
+            </MudTable>
+        </MudItem>
+
+        @if (_detail is { } d)
+        {
+            <MudItem xs="12" lg="5">
+                <MudPaper Outlined="true" Class="pa-5 spc-sticky">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                        <MudText Typo="Typo.h6" Style="font-weight:700">Inspection #@d.InspectionId</MudText>
+                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="() => _detail = null" aria-label="Close" />
+                    </MudStack>
+                    @if (d.IsVoided)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">Voided: @d.VoidReason</MudAlert>
+                    }
+                    <div class="spc-facts mt-2">
+                        <div><span>Inspected</span><strong>@SpcFormat.TimeFull(d.InspectedAt)</strong></div>
+                        <div><span>Production date</span><strong>@SpcFormat.Date(d.ProductionDate) · @d.ShiftCode</strong></div>
+                        <div><span>Machine</span><strong>@d.MachineCode</strong></div>
+                        <div><span>Part</span><strong>@d.PartNo</strong></div>
+                        <div><span>Type</span><strong>@SpcFormat.ProductionTypeName(d.ProductionType)</strong></div>
+                        <div><span>Inspector</span><strong>@(d.InspectorName ?? "—") · @d.Source</strong></div>
+                        @if (d.MoldCode is not null) { <div><span>Mold</span><strong>@d.MoldCode</strong></div> }
+                        @if (d.Note is not null) { <div><span>Note</span><strong>@d.Note</strong></div> }
+                    </div>
+
+                    <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">Measurements</MudText>
+                    @if (d.Measurements.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">None.</MudText>
+                    }
+                    else
+                    {
+                        <table class="spc-table spc-table--compact">
+                            <thead><tr><th>CTQ</th><th class="num">#</th><th class="num">Value</th><th class="num">Spec</th><th></th></tr></thead>
+                            <tbody>
+                                @foreach (var m in d.Measurements)
+                                {
+                                    <tr class="@(m.IsOutOfSpec ? "is-critical" : "")">
+                                        <td>@m.CtqCode@(m.CavityNo is null ? "" : $" · cav {m.CavityNo}")</td>
+                                        <td class="num">@m.SampleNo</td>
+                                        <td class="num"><strong>@m.Value.ToString("0.####")</strong></td>
+                                        <td class="num">@SpcFormat.Num(m.Lsl, 2) – @SpcFormat.Num(m.Usl, 2)</td>
+                                        <td>
+                                            @if (m.IsOutOfSpec) { <span class="spc-tag spc-tag--critical">Out of spec@(m.OutOfSpecConfirmed ? " · confirmed" : "")</span> }
+                                            @if (m.ChangeReason is not null) { <span class="spc-tag" title="@m.ChangeReason">Corrected</span> }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+
+                    <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">Defects</MudText>
+                    @if (d.Defects.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">None.</MudText>
+                    }
+                    else
+                    {
+                        <table class="spc-table spc-table--compact">
+                            <thead><tr><th>Code</th><th class="num">Qty</th><th>Reason</th></tr></thead>
+                            <tbody>
+                                @foreach (var x in d.Defects)
+                                {
+                                    <tr><td>@x.DefectCode@(x.CavityNo is null ? "" : $" · cav {x.CavityNo}")</td><td class="num">@x.Qty</td><td>@(x.Reason ?? "")</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+
+                    @if (!d.IsVoided && CanVoid(d))
+                    {
+                        <MudDivider Class="my-4" />
+                        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.End">
+                            <MudTextField T="string" @bind-Value="_voidReason" Label="Void reason" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          HelperText="Example: wrong machine scanned" Class="flex-grow-1" />
+                            <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="VoidAsync" Disabled="@(_busy || (_voidReason?.Trim().Length ?? 0) < 3)">Void</MudButton>
+                        </MudStack>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">A voided inspection is kept for audit but removed from charts and defect counts.</MudText>
+                    }
+                </MudPaper>
+            </MudItem>
+        }
+    </MudGrid>
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "id")] public long? Id { get; set; }
+
+    private IReadOnlyList<MachineDto> _machines = [];
+    private IReadOnlyList<InspectionSummaryDto> _rows = [];
+    private InspectionDto? _detail;
+    private int? _machineId;
+    private DateTime? _date;
+    private bool _mine;
+    private bool _loading;
+    private bool _busy;
+    private string? _error;
+    private string? _voidReason;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        try
+        {
+            _machines = (await Data.GetSnapshotAsync()).Machines;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        await LoadAsync();
+        if (Id is { } id)
+            await OpenAsync(id);
+        Live.Changed += OnLive;
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _rows = await Data.GetInspectionsAsync(_machineId, _mine, _date is null ? null : DateOnly.FromDateTime(_date.Value), 200);
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task OpenAsync(long id)
+    {
+        try
+        {
+            _detail = await Data.GetInspectionAsync(id);
+            _voidReason = null;
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+    }
+
+    private bool CanVoid(InspectionDto d) => Session.IsManager || (Session.IsInspector && d.InspectorUserId == Session.UserId);
+
+    private async Task VoidAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Data.VoidInspectionAsync(_detail!.InspectionId, new VoidInspectionRequest(_voidReason!.Trim()));
+            Snackbar.Add("Inspection voided", Severity.Success);
+            await OpenAsync(_detail.InspectionId);
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task MachineChangedAsync(int? id) { _machineId = id; await LoadAsync(); }
+
+    private async Task DateChangedAsync(DateTime? d) { _date = d; await LoadAsync(); }
+
+    private async Task MineChangedAsync(bool mine) { _mine = mine; await LoadAsync(); }
+
+    private string RowClass(InspectionSummaryDto r, int _) => "is-link" + (r.InspectionId == _detail?.InspectionId ? " is-selected" : "") + (r.IsVoided ? " is-voided" : "");
+
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind == LiveUpdateKind.Inspection)
+            _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    public void Dispose() => Live.Changed -= OnLive;
+}

@@ -1,0 +1,247 @@
+﻿@page "/charts"
+@implements IDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject UserSession Session
+@inject NavigationManager Nav
+
+<PageTitle>Control charts · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 관리도 상세 (W-03, FR-SPC-01·02·06): 스트림 선택 → X̄/I + R/S/MR, 판정 표식, 4M, 부분군 표 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Control charts</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+            <StreamPicker Streams="_streams" Value="_stream" ValueChanged="StreamChangedAsync" Style="min-width:340px" />
+            <MudToggleGroup T="int" Value="_days" ValueChanged="DaysChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="int" Value="1" Text="24 h" />
+                <MudToggleItem T="int" Value="7" Text="7 d" />
+                <MudToggleItem T="int" Value="30" Text="30 d" />
+                <MudToggleItem T="int" Value="90" Text="90 d" />
+            </MudToggleGroup>
+            <MudSwitch T="bool" @bind-Value="_showSpec" Color="Color.Primary" Label="Spec limits" />
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    @if (_streams.Count == 0 && !_loading)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No mass-production measurements in the last 90 days.</MudAlert>
+    }
+    else if (_chart is null)
+    {
+        <MudProgressLinear Indeterminate="true" />
+    }
+    else
+    {
+        var c = _chart.Ctq;
+        var names = SpcFormat.ChartAxisNames(c.ChartType);
+        var dec = c.DecimalPlaces + 1;
+        var flagged = _chart.Points.Where(p => p.Violations.Count > 0 || p.OutOfSpec).Reverse().ToList();
+
+        <MudPaper Outlined="true" Class="pa-4 mb-3">
+            <div class="spc-facts spc-facts--row">
+                <div><span>Machine</span><strong>@_stream?.MachineCode</strong></div>
+                <div><span>Part</span><strong>@_chart.PartNo</strong></div>
+                <div><span>CTQ</span><strong>@c.CtqName (@c.Unit)</strong></div>
+                <div><span>Chart</span><strong>@SpcFormat.ChartTypeName(c.ChartType) · n=@c.SubgroupSize</strong></div>
+                <div><span>Spec</span><strong>@SpcFormat.Num(c.Lsl, c.DecimalPlaces) / @SpcFormat.Num(c.TargetValue, c.DecimalPlaces) / @SpcFormat.Num(c.Usl, c.DecimalPlaces)</strong></div>
+                <div>
+                    <span>Control limits</span>
+                    @if (_chart.Limits is { } l)
+                    {
+                        <strong>@(l.Method == "MANUAL" ? "Manual" : "Calculated") · approved @(l.ApprovedAt is null ? "" : SpcFormat.Date(DateOnly.FromDateTime(SpcFormat.Local(l.ApprovedAt.Value).DateTime)))</strong>
+                    }
+                    else
+                    {
+                        <strong class="spc-text-warning">
+                            Not approved
+                            @if (Session.IsManager)
+                            {
+                                <a href="@($"limits?ctqId={c.CtqId}&machineId={_stream?.MachineId}")" class="ml-1">Set up</a>
+                            }
+                        </strong>
+                    }
+                </div>
+                <div><span>Subgroups</span><strong>@_chart.Points.Count</strong></div>
+            </div>
+        </MudPaper>
+
+        <MudGrid Spacing="3">
+            <MudItem xs="12" lg="9">
+                <Panel Title="@($"{names.X} chart")" Subtitle="@(_chart.Points.Count >= 500 ? "Showing the latest 500 subgroups" : null)">
+                    <Actions>
+                        <div class="spc-legend">
+                            <span><i class="spc-legend__dot"></i>Subgroup</span>
+                            <span><i class="spc-legend__sq"></i>Out of control / spec</span>
+                            <span><i class="spc-legend__dia"></i>Run rule</span>
+                            <span><i class="spc-legend__4m">4M</i>Change</span>
+                        </div>
+                    </Actions>
+                    <ChildContent>
+                        <ControlChart Points="_chart.Points" Limits="_chart.Limits" Lsl="c.Lsl" Usl="c.Usl" ShowSpec="_showSpec" Events="_chart.Events"
+                                      Height="320" Decimals="dec" AxisName="@names.X" Unit="@c.Unit" SelectedInspectionId="_selected"
+                                      OnPointClick="p => Select(p.InspectionId)" />
+                        <ControlChart Points="_chart.Points" Mode="ControlChart.Pane.Dispersion" Limits="_chart.Limits" Height="170" Decimals="dec"
+                                      AxisName="@names.Dispersion" Unit="@c.Unit" SelectedInspectionId="_selected" OnPointClick="p => Select(p.InspectionId)" />
+                        @if (_chart.Limits is null)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Warning">No approved control limits for this stream — points are not judged. Out-of-spec values are still marked.</MudText>
+                        }
+                    </ChildContent>
+                </Panel>
+            </MudItem>
+            <MudItem xs="12" lg="3">
+                <Panel Title="Signals" Subtitle="@($"{flagged.Count} flagged subgroup(s)")" Style="height:100%">
+                    @if (flagged.Count == 0)
+                    {
+                        <div class="spc-empty">No signals in this period.</div>
+                    }
+                    <div class="spc-signals">
+                        @foreach (var p in flagged.Take(40))
+                        {
+                            <button type="button" class="@($"spc-signals__item {(p.InspectionId == _selected ? "is-selected" : "")}")" @onclick="() => Select(p.InspectionId)">
+                                <span class="spc-signals__time">@SpcFormat.Time(p.InspectedAt)</span>
+                                <span class="spc-signals__what">
+                                    @if (p.OutOfSpec) { <span class="spc-tag spc-tag--critical">Out of spec</span> }
+                                    @foreach (var v in p.Violations)
+                                    {
+                                        <span class="@($"spc-tag {(v is "BeyondLimits" or "DispersionBeyondLimits" ? "spc-tag--critical" : "spc-tag--warning")}")">@SpcFormat.ViolationName(v)</span>
+                                    }
+                                </span>
+                            </button>
+                        }
+                    </div>
+                </Panel>
+            </MudItem>
+        </MudGrid>
+
+        <Panel Title="Subgroups" Subtitle="Newest first" Class="mt-3">
+            <MudTable T="ChartPointDto" Items="@(_chart.Points.Reverse())" Dense="true" Hover="true" Elevation="0" FixedHeader="true" Height="360px"
+                      RowClassFunc="RowClass" OnRowClick="args => Select(args.Item!.InspectionId)" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>Inspected</MudTh>
+                    <MudTh>Production date</MudTh>
+                    <MudTh>Shift</MudTh>
+                    <MudTh Style="text-align:right">n</MudTh>
+                    <MudTh Style="text-align:right">@names.X</MudTh>
+                    <MudTh Style="text-align:right">@names.Dispersion</MudTh>
+                    <MudTh>Signals</MudTh>
+                    <MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Inspected">@SpcFormat.Time(context.InspectedAt)</MudTd>
+                    <MudTd DataLabel="Production date">@SpcFormat.Date(context.ProductionDate)</MudTd>
+                    <MudTd DataLabel="Shift">@context.ShiftCode</MudTd>
+                    <MudTd DataLabel="n" Style="text-align:right">@context.SampleCount</MudTd>
+                    <MudTd DataLabel="@names.X" Style="text-align:right;font-variant-numeric:tabular-nums">@SpcFormat.Num(context.X, dec)</MudTd>
+                    <MudTd DataLabel="@names.Dispersion" Style="text-align:right;font-variant-numeric:tabular-nums">@SpcFormat.Num(context.Dispersion, dec)</MudTd>
+                    <MudTd DataLabel="Signals">
+                        @if (context.OutOfSpec) { <span class="spc-tag spc-tag--critical">Out of spec</span> }
+                        @foreach (var v in context.Violations)
+                        {
+                            <span class="@($"spc-tag {(v is "BeyondLimits" or "DispersionBeyondLimits" ? "spc-tag--critical" : "spc-tag--warning")}")">@SpcFormat.ViolationName(v)</span>
+                        }
+                    </MudTd>
+                    <MudTd>
+                        <MudIconButton Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" Href="@($"inspections?id={context.InspectionId}")" aria-label="Open inspection" />
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </Panel>
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "ctqId")] public int? CtqId { get; set; }
+    [SupplyParameterFromQuery(Name = "machineId")] public int? MachineId { get; set; }
+    [SupplyParameterFromQuery(Name = "inspectionId")] public long? InspectionId { get; set; }
+
+    private IReadOnlyList<StreamDto> _streams = [];
+    private StreamDto? _stream;
+    private ChartResponse? _chart;
+    private int _days = 7;
+    private bool _showSpec = true;
+    private long? _selected;
+    private bool _loading = true;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        try
+        {
+            _streams = await Data.GetStreamsAsync(null, null, 90);
+            _stream = _streams.FirstOrDefault(s => s.CtqId == CtqId && (MachineId is null || s.MachineId == MachineId)) ?? _streams.FirstOrDefault();
+            _selected = InspectionId;
+            if (InspectionId is not null)
+                _days = 30;
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+        Live.Changed += OnLive;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_stream is null)
+        {
+            _chart = null;
+            return;
+        }
+        try
+        {
+            var from = _days == 1 ? DateTimeOffset.UtcNow.AddHours(-24) : SpcFormat.LocalMidnight(_days - 1);
+            _chart = await Data.GetChartAsync(_stream.CtqId, _stream.MachineId, null, from, null);
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task StreamChangedAsync(StreamDto stream)
+    {
+        if (stream is null)
+            return;
+        _stream = stream;
+        _selected = null;
+        _chart = null;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["ctqId"] = stream.CtqId, ["machineId"] = stream.MachineId, ["inspectionId"] = null,
+        }), replace: true);
+        await LoadAsync();
+    }
+
+    private async Task DaysChangedAsync(int days)
+    {
+        _days = days;
+        await LoadAsync();
+    }
+
+    private void Select(long inspectionId) => _selected = _selected == inspectionId ? null : inspectionId;
+
+    private string RowClass(ChartPointDto p, int _) => "is-link" + (p.InspectionId == _selected ? " is-selected" : "");
+
+    private void OnLive(LiveUpdateKind kind)
+    {
+        if (kind is LiveUpdateKind.Inspection or LiveUpdateKind.ControlLimit)
+            _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    public void Dispose() => Live.Changed -= OnLive;
+}

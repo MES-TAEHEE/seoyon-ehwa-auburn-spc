@@ -1,0 +1,12 @@
+﻿@page "/dashboard"
+
+<PageTitle>Daily 5-panel · Seoyon E-hwa Auburn SPC</PageTitle>
+
+<RequireSignIn>
+    <DailyBoard LineCode="@Line" />
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "line")]
+    public string? Line { get; set; }
+}

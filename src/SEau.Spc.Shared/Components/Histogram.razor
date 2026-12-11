@@ -1,0 +1,145 @@
+@*
+  공정능력 히스토그램 (W-04): 막대 + 규격선(LSL/USL, 적색 점선) + 목표·평균선 + 군내 σ 정규곡선(점선).
+  막대 사이 2px 간격, 위쪽 모서리만 둥글게.
+*@
+@using System.Globalization
+
+<div class="spc-cc" style="@($"--spc-cc-h:{Height}px")">
+    @if (Bins.Count == 0)
+    {
+        <div class="spc-empty">No measurements in this period.</div>
+    }
+    else
+    {
+        <svg viewBox="0 0 @F(W) @F(Height)" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Histogram" class="spc-cc__svg">
+            @foreach (var t in _yTicks)
+            {
+                <g>
+                    <line x1="@F(L)" x2="@F(W - R)" y1="@F(Y(t))" y2="@F(Y(t))" class="spc-cc-grid" />
+                    <text x="@F(L - 6)" y="@F(Y(t) + 4)" text-anchor="end" class="spc-cc-axis">@t.ToString("0", CultureInfo.InvariantCulture)</text>
+                </g>
+            }
+
+            @foreach (var b in Bins)
+            {
+                var x1 = X((double)b.From) + 1;
+                var x2 = X((double)b.To) - 1;
+                var y = Y(b.Count);
+                var h = Y(0) - y;
+                if (h > 0.5)
+                {
+                    <path d="@ColumnPath(x1, y, Math.Max(1, x2 - x1), h)" class="spc-hist-bar">
+                        <title>@($"{Fmt((double)b.From)} – {Fmt((double)b.To)}: {b.Count}")</title>
+                    </path>
+                }
+            }
+
+            @if (_curve is not null)
+            {
+                <path d="@_curve" class="spc-hist-curve" />
+            }
+
+            @foreach (var r in _refs)
+            {
+                <g>
+                    <line x1="@F(X(r.Value))" x2="@F(X(r.Value))" y1="@F(T)" y2="@F(Height - B)" class="@r.Css" />
+                    <text x="@F(X(r.Value))" y="@F(T - 4 + r.Row * 12)" text-anchor="middle" class="@("spc-cc-reflabel " + r.Css.Split(' ')[^1] + "-label")">@r.Name</text>
+                </g>
+            }
+
+            <line x1="@F(L)" x2="@F(W - R)" y1="@F(Y(0))" y2="@F(Y(0))" class="spc-cc-baseline" />
+            @foreach (var t in _xTicks)
+            {
+                <g><text x="@F(X(t))" y="@F(Height - 8)" text-anchor="middle" class="spc-cc-axis">@Fmt(t)</text></g>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<HistogramBinDto> Bins { get; set; } = [];
+    [Parameter] public decimal? Lsl { get; set; }
+    [Parameter] public decimal? Usl { get; set; }
+    [Parameter] public decimal? Target { get; set; }
+    [Parameter] public decimal? Mean { get; set; }
+    [Parameter] public decimal? Sigma { get; set; }
+    [Parameter] public int Height { get; set; } = 280;
+    [Parameter] public int Decimals { get; set; } = 3;
+
+    private const double W = 1000, L = 48, R = 24, T = 30, B = 26;
+
+    private sealed record Ref(string Name, double Value, string Css, int Row);
+
+    private double _xMin, _xMax, _yMax;
+    private List<double> _yTicks = [], _xTicks = [];
+    private List<Ref> _refs = [];
+    private string? _curve;
+
+    protected override void OnParametersSet()
+    {
+        if (Bins.Count == 0)
+            return;
+        var xs = new List<double> { (double)Bins[0].From, (double)Bins[^1].To };
+        if (Lsl is { } lsl) xs.Add((double)lsl);
+        if (Usl is { } usl) xs.Add((double)usl);
+        _xMin = xs.Min();
+        _xMax = xs.Max();
+        var padX = (_xMax - _xMin) * 0.04;
+        _xMin -= padX;
+        _xMax += padX;
+
+        var total = Bins.Sum(b => b.Count);
+        var binWidth = (double)(Bins[0].To - Bins[0].From);
+        _curve = null;
+        var curvePoints = new List<(double X, double Y)>();
+        if (Sigma is { } s && s > 0 && Mean is { } m && binWidth > 0)
+        {
+            for (var i = 0; i <= 120; i++)
+            {
+                var x = _xMin + (_xMax - _xMin) * i / 120;
+                var z = (x - (double)m) / (double)s;
+                curvePoints.Add((x, total * binWidth * Math.Exp(-0.5 * z * z) / ((double)s * Math.Sqrt(2 * Math.PI))));
+            }
+        }
+        _yMax = Math.Max(Bins.Max(b => b.Count), curvePoints.Count == 0 ? 0 : curvePoints.Max(p => p.Y)) * 1.1;
+        if (_yMax <= 0) _yMax = 1;
+        _yTicks = Ticks(0, _yMax, 4).Where(t => Math.Abs(t - Math.Round(t)) < 1e-9).ToList();
+        _xTicks = Ticks(_xMin, _xMax, 7);
+        if (curvePoints.Count > 0)
+            _curve = string.Join(" ", curvePoints.Select((p, i) => (i == 0 ? "M" : "L") + F(X(p.X)) + "," + F(Y(p.Y))));
+
+        _refs = [];
+        if (Lsl is { } a) _refs.Add(new("LSL", (double)a, "spc-cc-cl spc-cc-cl--spec", 0));
+        if (Usl is { } b2) _refs.Add(new("USL", (double)b2, "spc-cc-cl spc-cc-cl--spec", 0));
+        if (Target is { } t2) _refs.Add(new("Target", (double)t2, "spc-cc-cl spc-cc-cl--center", 0));
+        if (Mean is { } mean) _refs.Add(new("Mean", (double)mean, "spc-cc-cl spc-cc-cl--mean", Target is { } tt && Math.Abs(X((double)tt) - X((double)mean)) < 50 ? 1 : 0));
+    }
+
+    private double X(double v) => L + (v - _xMin) / (_xMax - _xMin) * (W - L - R);
+
+    private double Y(double v) => T + (1 - v / _yMax) * (Height - T - B);
+
+    private static string F(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+
+    private string Fmt(double v) => v.ToString("N" + Math.Clamp(Decimals, 0, 6), CultureInfo.InvariantCulture);
+
+    /// <summary>위쪽 모서리만 4px 둥근 막대</summary>
+    private static string ColumnPath(double x, double y, double w, double h)
+    {
+        var r = Math.Min(4, Math.Min(w / 2, h));
+        return $"M{F(x)},{F(y + h)} L{F(x)},{F(y + r)} Q{F(x)},{F(y)} {F(x + r)},{F(y)} L{F(x + w - r)},{F(y)} Q{F(x + w)},{F(y)} {F(x + w)},{F(y + r)} L{F(x + w)},{F(y + h)} Z";
+    }
+
+    private static List<double> Ticks(double min, double max, int target)
+    {
+        var raw = (max - min) / Math.Max(target, 1);
+        if (raw <= 0) return [min];
+        var mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
+        var norm = raw / mag;
+        var step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+        var list = new List<double>();
+        for (var v = Math.Ceiling(min / step) * step; v <= max + step * 1e-6; v += step)
+            list.Add(Math.Round(v, 10));
+        return list;
+    }
+}

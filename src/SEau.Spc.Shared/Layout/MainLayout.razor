@@ -1,0 +1,94 @@
+﻿@inherits LayoutComponentBase
+@implements IDisposable
+@inject UserSession Session
+@inject ISessionPersistence Persistence
+@inject NavigationManager Nav
+
+<MudThemeProvider Theme="_theme" @bind-IsDarkMode="_dark" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="0" Dense="false" Class="spc-appbar">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start"
+                       OnClick="() => _drawer = !_drawer" aria-label="Menu" />
+        <a href="" class="spc-brand">
+            <span class="spc-brand__company">@SpcTheme.CompanyName</span>
+            <span class="spc-brand__product d-none d-sm-inline">@SpcTheme.ProductName</span>
+        </a>
+        <MudSpacer />
+        <span class="spc-appbar__plant d-none d-md-inline">Auburn, AL · Injection S1 / S2</span>
+        <MudTooltip Text="@(_dark ? "Light theme" : "Dark theme")">
+            <MudIconButton Icon="@(_dark ? Icons.Material.Outlined.LightMode : Icons.Material.Outlined.DarkMode)" Size="Size.Small"
+                           Color="Color.Inherit" OnClick="() => _dark = !_dark" aria-label="Toggle theme" />
+        </MudTooltip>
+        @if (Session.IsSignedIn)
+        {
+            <MudMenu Label="@Session.DisplayName" EndIcon="@Icons.Material.Filled.ArrowDropDown" Variant="Variant.Outlined" Color="Color.Inherit"
+                     Size="Size.Small" Dense="true" Class="spc-appbar__user" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" aria-label="Account">
+                <ChildContent>
+                    <MudMenuItem Disabled="true">
+                        <MudText Typo="Typo.caption">@RoleText</MudText>
+                    </MudMenuItem>
+                    <MudDivider />
+                    <MudMenuItem Icon="@Icons.Material.Filled.Logout" OnClick="SignOutAsync">Sign out</MudMenuItem>
+                </ChildContent>
+            </MudMenu>
+        }
+        else if (Session.IsRestored)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Inherit" Href="login">Sign in</MudButton>
+        }
+    </MudAppBar>
+
+    <MudDrawer @bind-Open="_drawer" ClipMode="DrawerClipMode.Always" Elevation="0" Variant="DrawerVariant.Responsive" Width="232px" Class="spc-drawer">
+        <NavMenu />
+    </MudDrawer>
+
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="py-5 px-4 px-md-6">
+            @if (Session.IsRestored)
+            {
+                @Body
+            }
+            else
+            {
+                <div class="d-flex justify-center pa-16"><MudProgressCircular Indeterminate="true" /></div>
+            }
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    private readonly MudTheme _theme = SpcTheme.Create();
+    private bool _drawer = true;
+    private bool _dark;
+
+    private string RoleText => Session.Roles.Count == 0 ? "No role" : string.Join(", ", Session.Roles.Select(SpcFormat.RoleName));
+
+    protected override void OnInitialized() => Session.Changed += OnSessionChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 브라우저 저장소는 화면이 붙은 뒤(첫 렌더 후)에만 읽을 수 있다
+        if (firstRender && !Session.IsRestored)
+            await Persistence.RestoreAsync(Session);
+    }
+
+    private void OnSessionChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task SignOutAsync()
+    {
+        await Persistence.SignOutAsync(Session);
+        Nav.NavigateTo("login");
+    }
+
+    public void Dispose() => Session.Changed -= OnSessionChanged;
+}

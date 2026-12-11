@@ -1,0 +1,272 @@
+﻿@page "/monthly"
+@*
+  월 단위 대시보드 (W-02, FR-DB-04).
+  KPI · 일자별 불량률 + 월 누적 · 불량유형 파레토 · 스트림×일자 Cpk · 최근 12개월 알람 추이 · 설비별 불량.
+  이번 달을 보고 있으면 검사·알람 신호에 맞춰 다시 읽는다 (5초 모음).
+*@
+@implements IAsyncDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+
+<PageTitle>Monthly dashboard · Seoyon E-hwa Auburn SPC</PageTitle>
+
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+            <MudText Typo="Typo.h5" Style="font-weight:700">Monthly dashboard</MudText>
+            <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" OnClick="() => MoveMonthAsync(-1)" aria-label="Previous month" />
+            <MudText Typo="Typo.h6" Style="min-width:110px;text-align:center">@_month.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</MudText>
+            <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="() => MoveMonthAsync(1)" Disabled="IsCurrentMonth" aria-label="Next month" />
+        </MudStack>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+            <MudToggleGroup T="int?" Value="_lineId" ValueChanged="LineChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="int?" Value="null" Text="All" />
+                @foreach (var l in _lines)
+                {
+                    <MudToggleItem T="int?" Value="l.LineId" Text="@l.LineCode" />
+                }
+            </MudToggleGroup>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Download" OnClick="ExportAsync" Disabled="_data is null">Excel</MudButton>
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @if (_loading) { <span>Updating…</span> }
+                else if (_data is not null) { <span>Updated @SpcFormat.Local(_data.GeneratedAt).ToString("HH:mm:ss")</span> }
+            </MudText>
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">@_error</MudAlert>
+    }
+
+    @if (_data is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        var k = _data.Kpi;
+        var rateStatus = k.DefectRatePct is null || _data.DefectRateTargetPct is null ? null
+            : k.DefectRatePct > _data.DefectRateTargetPct ? "CRITICAL" : k.DefectRatePct > _data.DefectRateTargetPct * 0.8m ? "WARNING" : "GOOD";
+        <div class="spc-kpis">
+            <KpiTile Label="Produced" Value="@SpcFormat.Count(k.ProducedQty)" Icon="@Icons.Material.Filled.Inventory2"
+                     Caption="@($"mass production, {_data.Days.Count} days")" />
+            <KpiTile Label="Defect rate" Value="@(k.DefectRatePct is { } r ? $"{r:0.00}%" : "—")" Icon="@Icons.Material.Filled.ReportProblem" Status="@rateStatus"
+                     Caption="@($"{SpcFormat.Count(k.DefectQty)} defects · target {(_data.DefectRateTargetPct is { } t ? $"{t:0.0}%" : "—")}")" />
+            <KpiTile Label="Inspections" Value="@SpcFormat.Count(k.InspectionCount)" Icon="@Icons.Material.Filled.FactCheck"
+                     Caption="weight (MES) + dimensions (tablet)" />
+            <KpiTile Label="Alarms" Value="@SpcFormat.Count(k.AlarmCount)" Icon="@Icons.Material.Filled.NotificationsActive"
+                     Caption="raised this month" />
+            <KpiTile Label="Cpk below target" Value="@($"{k.StreamsBelowTarget} / {k.StreamCount}")" Icon="@Icons.Material.Filled.Insights"
+                     Status="@(k.StreamsBelowTarget > 0 ? "CRITICAL" : k.StreamCount > 0 ? "GOOD" : null)"
+                     Caption="@($"streams, month Cpk < {SpcFormat.Ratio(_data.CpkTarget)}")" />
+        </div>
+
+        <div class="spc-grid12">
+            <Panel Number="1" Title="Daily defect rate" Subtitle="Bars = day · line = month-to-date cumulative · mass production" Class="span-8">
+                <ColumnChart Categories="_rateLabels" Values="_rateValues" Series="@(["Daily rate"])" Line="_rateCum" LineName="Cumulative"
+                             Target="_data.DefectRateTargetPct" Unit="%" Decimals="1" Height="260" AriaLabel="Daily defect rate"
+                             Highlight="i => _data.DefectRate[i].RatePct > _data.DefectRateTargetPct"
+                             Missing="i => _data.DefectRate[i].OutputMissing" TooltipText="RateTooltip"
+                             OnSelect="OpenDay" EmptyText="No production yet this month." />
+            </Panel>
+            <Panel Number="2" Title="Defects by type" Subtitle="Pareto, this month" Class="span-4">
+                <Actions>
+                    <MudButton Size="Size.Small" Href="@ParetoHref("DEFECT")" EndIcon="@Icons.Material.Filled.ChevronRight">Drill down</MudButton>
+                </Actions>
+                <ChildContent>
+                    <BarList Items="_data.DefectPareto" />
+                </ChildContent>
+            </Panel>
+
+            <Panel Number="3" Title="Cpk by day" Subtitle="@($"Each machine · CTQ stream · target {SpcFormat.Ratio(_data.CpkTarget)} · click a row for the capability study")">
+                <CpkHeatmap Rows="_data.CpkTrend" Days="_data.Days" Target="_data.CpkTarget" Warn="_data.CpkWarn" />
+            </Panel>
+
+            <Panel Number="4" Title="Alarms, last 12 months" Subtitle="Count by rule" Class="span-8">
+                <ColumnChart Categories="_alarmLabels" Values="_alarmValues" Series="_alarmSeries" Height="240" AriaLabel="Alarms per month by rule"
+                             TooltipText="AlarmTooltip" />
+            </Panel>
+            <Panel Number="5" Title="Defects by machine" Subtitle="Top 10, this month" Class="span-4">
+                <Actions>
+                    <MudButton Size="Size.Small" Href="@ParetoHref("MACHINE")" EndIcon="@Icons.Material.Filled.ChevronRight">Drill down</MudButton>
+                </Actions>
+                <ChildContent>
+                    <BarList Items="_data.MachinePareto" ShowKey="false" />
+                </ChildContent>
+            </Panel>
+        </div>
+    }
+</RequireSignIn>
+
+@code {
+    private IReadOnlyList<LineDto> _lines = [];
+    private int? _lineId;
+    private DateOnly _month = FirstOfMonth(DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).DateTime));
+    private MonthlyDashboardDto? _data;
+    private string? _error;
+    private bool _loading;
+
+    private IReadOnlyList<string> _rateLabels = [];
+    private IReadOnlyList<IReadOnlyList<double?>> _rateValues = [];
+    private IReadOnlyList<double?> _rateCum = [];
+    private IReadOnlyList<string> _alarmLabels = [];
+    private IReadOnlyList<string> _alarmSeries = [];
+    private IReadOnlyList<string> _alarmRules = [];
+    private IReadOnlyList<IReadOnlyList<double?>> _alarmValues = [];
+
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _debounce;
+    private PeriodicTimer? _timer;
+
+    private static DateOnly FirstOfMonth(DateOnly d) => new(d.Year, d.Month, 1);
+
+    private bool IsCurrentMonth => _month == FirstOfMonth(DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).DateTime));
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _lines = await Data.GetLinesAsync(_cts.Token); }
+        catch (SpcDataException ex) { _error = ex.Message; }
+        await LoadAsync();
+        Live.Changed += OnLiveChanged;
+        _ = RefreshLoopAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _data = await Data.GetMonthlyAsync(_month.Year, _month.Month, _lineId, _cts.Token);
+            _error = null;
+            Shape(_data);
+        }
+        catch (SpcDataException ex) { _error = ex.Message; }
+        catch (OperationCanceledException) { }
+        finally { _loading = false; }
+    }
+
+    private void Shape(MonthlyDashboardDto d)
+    {
+        _rateLabels = d.DefectRate.Select(r => r.Day.Day.ToString()).ToList();
+        _rateValues = d.DefectRate.Select(r => (IReadOnlyList<double?>)[(double?)r.RatePct]).ToList();
+        _rateCum = d.DefectRate.Select(r => (double?)r.CumulativeRatePct).ToList();
+
+        // 규칙 순서 고정 → 색이 달마다 바뀌지 않는다
+        string[] order = ["OUT_OF_CONTROL", "OUT_OF_SPEC", "DEFECT_SURGE", "CPK_BELOW", "DEFECT_RATE"];
+        var rules = order.Where(r => d.AlarmTrend.Any(m => m.ByRule.ContainsKey(r)))
+            .Concat(d.AlarmTrend.SelectMany(m => m.ByRule.Keys).Distinct().Where(r => !order.Contains(r)).Order()).ToList();
+        _alarmRules = rules;
+        _alarmSeries = rules.Select(r => d.RuleNames.GetValueOrDefault(r, r)).ToList();
+        _alarmLabels = d.AlarmTrend.Select(m => new DateOnly(m.Year, m.Month, 1).ToString("MMM yy", System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        _alarmValues = d.AlarmTrend.Select(m => (IReadOnlyList<double?>)rules.Select(r => (double?)m.ByRule.GetValueOrDefault(r)).ToList()).ToList();
+    }
+
+    private string RateTooltip(int i)
+    {
+        var r = _data!.DefectRate[i];
+        return r.OutputMissing
+            ? $"{SpcFormat.Date(r.Day)}\nDefects: {r.DefectQty:N0}\nProduction output not received"
+            : $"{SpcFormat.Date(r.Day)}\nRate: {r.RatePct:0.00}%  ({r.DefectQty:N0} / {r.ProducedQty:N0})\nCumulative: {r.CumulativeRatePct:0.00}%";
+    }
+
+    private string AlarmTooltip(int i)
+    {
+        var m = _data!.AlarmTrend[i];
+        var lines = new List<string> { $"{_alarmLabels[i]} · {m.Total} alarms" };
+        for (var s = 0; s < _alarmRules.Count; s++)
+            if (m.ByRule.GetValueOrDefault(_alarmRules[s]) is > 0 and var n)
+                lines.Add($"{_alarmSeries[s]}: {n}");
+        return string.Join("\n", lines);
+    }
+
+    private string ParetoHref(string dim)
+    {
+        var to = IsCurrentMonth ? DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).DateTime) : _month.AddMonths(1).AddDays(-1);
+        return $"pareto?dim={dim}&from={_month:yyyy-MM-dd}&to={to:yyyy-MM-dd}" + (_lineId is { } l ? $"&lineId={l}" : "");
+    }
+
+    private void OpenDay(int i)
+    {
+        var day = _data!.DefectRate[i].Day;
+        Nav.NavigateTo($"defect-rate?from={day:yyyy-MM-dd}&to={day:yyyy-MM-dd}&by=MACHINE" + (_lineId is { } l ? $"&lineId={l}" : ""));
+    }
+
+    private async Task MoveMonthAsync(int delta)
+    {
+        _month = _month.AddMonths(delta);
+        _data = null;
+        await LoadAsync();
+    }
+
+    private async Task LineChangedAsync(int? lineId)
+    {
+        _lineId = lineId;
+        await LoadAsync();
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_data is not { } d) return;
+        var csv = new CsvBuilder();
+        var line = _lines.FirstOrDefault(l => l.LineId == _lineId)?.LineCode ?? "All lines";
+        csv.Line("Seoyon E-hwa Auburn SPC monthly summary", $"{_month:yyyy-MM}", line, $"Generated {SpcFormat.TimeFull(d.GeneratedAt)}").Blank();
+        csv.Line("KPI", "Value").Line("Produced", d.Kpi.ProducedQty).Line("Defects", d.Kpi.DefectQty).Line("Defect rate %", d.Kpi.DefectRatePct)
+           .Line("Inspections", d.Kpi.InspectionCount).Line("Alarms", d.Kpi.AlarmCount).Line("Streams below Cpk target", d.Kpi.StreamsBelowTarget).Blank();
+        csv.Line("Date", "Produced", "Defects", "Rate %", "Cumulative %", "Output missing");
+        foreach (var r in d.DefectRate) csv.Line(r.Day, r.ProducedQty, r.DefectQty, r.RatePct, r.CumulativeRatePct, r.OutputMissing ? "Y" : "");
+        csv.Blank();
+        csv.Line(["Machine", "Line", "Part", "CTQ", "Subgroups", "Month Cpk", "Status", .. d.Days.Select(x => (object?)x.ToString("MM-dd"))]);
+        foreach (var r in d.CpkTrend)
+            csv.Line([r.MachineCode, r.LineCode, r.PartNo, r.CtqCode, r.SubgroupCount, r.MonthCpk, SpcFormat.StatusText(r.MonthStatus), .. r.Days.Select(x => (object?)x.Cpk)]);
+        csv.Blank().Line("Defect code", "Name", "Qty", "Share %", "Cumulative %");
+        foreach (var p in d.DefectPareto) csv.Line(p.Key, p.Label, p.Qty, p.SharePct, p.CumulativePct);
+        csv.Blank().Line("Machine", "Qty", "Share %");
+        foreach (var p in d.MachinePareto) csv.Line(p.Label, p.Qty, p.SharePct);
+        csv.Blank().Line(["Month", "Total", .. _alarmSeries]);
+        for (var i = 0; i < d.AlarmTrend.Count; i++)
+            csv.Line([$"{d.AlarmTrend[i].Year}-{d.AlarmTrend[i].Month:00}", d.AlarmTrend[i].Total, .. _alarmRules.Select(r => (object?)d.AlarmTrend[i].ByRule.GetValueOrDefault(r))]);
+        await csv.DownloadAsync(Js, $"SPC_Monthly_{_month:yyyy-MM}_{line.Replace(' ', '-')}.csv");
+    }
+
+    private void OnLiveChanged(LiveUpdateKind kind)
+    {
+        if (!IsCurrentMonth) return;
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _debounce, cts)?.Cancel();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        _timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        try
+        {
+            while (await _timer.WaitForNextTickAsync(_cts.Token))
+                if (IsCurrentMonth)
+                    await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Live.Changed -= OnLiveChanged;
+        _cts.Cancel();
+        _debounce?.Cancel();
+        _timer?.Dispose();
+        _cts.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

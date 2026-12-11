@@ -1,0 +1,70 @@
+﻿@* TV 전용 레이아웃: 메뉴 없음, 어두운 테마, 우측 상단 시계. 마우스가 없어도 읽을 수 있게 글씨를 키운다 *@
+@inherits LayoutComponentBase
+@implements IAsyncDisposable
+@inject UserSession Session
+@inject ISessionPersistence Persistence
+
+<MudThemeProvider Theme="_theme" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<div class="spc-tv">
+    <header class="spc-tv__head">
+        <span class="spc-tv__brand">Seoyon E-hwa Auburn SPC</span>
+        <span class="spc-tv__clock">@_now.ToString("yyyy-MM-dd  HH:mm")</span>
+    </header>
+    @if (Session.IsRestored)
+    {
+        @Body
+    }
+    else
+    {
+        <div class="d-flex justify-center pa-16"><MudProgressCircular Indeterminate="true" /></div>
+    }
+</div>
+
+@code {
+    private readonly MudTheme _theme = SpcTheme.Create();
+    private DateTimeOffset _now = SpcFormat.Local(DateTimeOffset.UtcNow);
+    private PeriodicTimer? _clock;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override void OnInitialized()
+    {
+        Session.Changed += OnChanged;
+        _ = ClockAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !Session.IsRestored)
+            await Persistence.RestoreAsync(Session);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task ClockAsync()
+    {
+        _clock = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        try
+        {
+            while (await _clock.WaitForNextTickAsync(_cts.Token))
+            {
+                _now = SpcFormat.Local(DateTimeOffset.UtcNow);
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Session.Changed -= OnChanged;
+        _cts.Cancel();
+        _clock?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

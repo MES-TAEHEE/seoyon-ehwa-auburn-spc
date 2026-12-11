@@ -1,0 +1,60 @@
+﻿@* 메뉴 구성은 요구사항 정의서 7장 화면 목록(T-01, W-01~W-11) 기준. 업무 시스템식 단순 목록: 구역 제목 + 글자 링크 *@
+@implements IDisposable
+@inject UserSession Session
+
+<nav class="spc-nav" aria-label="Main menu">
+    <NavLink href="" Match="NavLinkMatch.All" class="spc-nav__link">Home</NavLink>
+    @if (!Session.IsSignedIn)
+    {
+        <NavLink href="login" class="spc-nav__link">Sign in</NavLink>
+    }
+
+    @foreach (var sec in Sections)
+    {
+        <div class="spc-nav__section">@sec.Title</div>
+        @foreach (var item in sec.Items)
+        {
+            <NavLink href="@item.Href" class="spc-nav__link" Match="NavLinkMatch.Prefix">@item.Title</NavLink>
+        }
+    }
+</nav>
+
+@code {
+    public sealed record MenuItem(string Title, string Href, string Description);
+    public sealed record MenuSection(string Title, IReadOnlyList<MenuItem> Items);
+
+    /// <summary>메뉴와 홈 화면이 같이 쓰는 목록</summary>
+    public static readonly IReadOnlyList<MenuSection> Sections =
+    [
+        new("Shop floor",
+        [
+            new("Inspection entry", "entry", "Scan the machine label and record dimensions and defects."),
+            new("Inspection history", "inspections", "Recorded inspections, corrections and voids."),
+        ]),
+        new("Monitoring",
+        [
+            new("Daily 5-panel", "dashboard", "Control chart, defect Pareto, top machines, Cpk and alarms for one day."),
+            new("Monthly dashboard", "monthly", "Daily Cpk table, cumulative defect rate and 12-month alarm history."),
+            new("Control charts", "charts", "X̄-R and I-MR charts with rule signals and 4M changes."),
+            new("Process capability", "capability", "Cp, Cpk, Pp, Ppk with histogram. Printable."),
+            new("Pareto analysis", "pareto", "Defects by code, machine, part, shift or inspector."),
+            new("Defect rate report", "defect-rate", "Defect rate against production output, with remarks."),
+            new("Alarms", "alarms", "Out-of-spec, out-of-control, defect surge and Cpk alarms."),
+            new("TV display", "tv", "Full-screen view for the line monitors."),
+        ]),
+        new("Master data",
+        [
+            new("Control limits", "limits", "Calculate, review and approve control limits."),
+            new("Machines & parts", "machines", "Machines, running part, mold change and QR labels."),
+            new("CTQ control plan", "ctq", "Specifications, subgroup size, chart type and alarm thresholds."),
+            new("Defect codes", "defect-codes", "Defect code table and revisions."),
+            new("Users & devices", "users", "Accounts, roles, alarm recipients and tablets."),
+        ]),
+    ];
+
+    protected override void OnInitialized() => Session.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Session.Changed -= OnChanged;
+}

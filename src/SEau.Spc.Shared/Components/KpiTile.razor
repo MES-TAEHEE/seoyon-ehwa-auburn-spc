@@ -1,0 +1,28 @@
+@* 상단 KPI: 라벨 · 큰 숫자 · 보조 설명. 상태가 있으면 왼쪽 띠 + 아이콘으로 표시 *@
+<MudPaper Outlined="true" Class="@($"pa-4 spc-kpi spc-kpi--{(Status ?? "none").ToLowerInvariant()}")" Style="height:100%">
+    <MudStack Spacing="0">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+            @* 장식 아이콘은 쓰지 않는다. 경고·이탈일 때만 상태 아이콘 (색만으로 구분하지 않기 위해) *@
+            @if (Status is "WARNING" or "CRITICAL")
+            {
+                <MudIcon Icon="@SpcFormat.StatusIcon(Status)" Size="Size.Small" Color="SpcFormat.StatusColor(Status)" />
+            }
+            <span class="spc-kpi__label">@Label</span>
+        </MudStack>
+        <MudText Class="spc-kpi__value">@Value</MudText>
+        @if (Caption is not null)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Secondary">@Caption</MudText>
+        }
+    </MudStack>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+    [Parameter] public string? Caption { get; set; }
+    [Parameter] public string? Icon { get; set; }
+
+    /// <summary>GOOD / WARNING / CRITICAL 이면 왼쪽 띠 색</summary>
+    [Parameter] public string? Status { get; set; }
+}

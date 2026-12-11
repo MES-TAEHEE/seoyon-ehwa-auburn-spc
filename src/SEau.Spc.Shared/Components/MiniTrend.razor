@@ -1,0 +1,79 @@
+@* 입력 화면용 작은 관리도: 최근 부분군 X̄(점·선) + 승인 관리한계(UCL/CL/LCL) + 지금 입력 중인 X̄(속이 빈 점).
+   검사원이 저장 전에 "이번 값이 평소 흐름에서 벗어나는지" 바로 본다. 상세는 관리도 화면(W-03). *@
+@if (Points.Count == 0 && Pending is null)
+{
+    <div class="spc-minitrend spc-minitrend--empty">No recent subgroups</div>
+}
+else
+{
+    var (lo, hi) = Range();
+    <svg class="spc-minitrend" viewBox="0 0 @W @H" role="img" aria-label="@Label()">
+        <title>@Label()</title>
+        @if (Limits is { } l)
+        {
+            <line x1="0" x2="@W" y1="@Y(l.UclX, lo, hi)" y2="@Y(l.UclX, lo, hi)" class="spc-minitrend__ucl" />
+            <line x1="0" x2="@W" y1="@Y(l.CenterX, lo, hi)" y2="@Y(l.CenterX, lo, hi)" class="spc-minitrend__cl" />
+            <line x1="0" x2="@W" y1="@Y(l.LclX, lo, hi)" y2="@Y(l.LclX, lo, hi)" class="spc-minitrend__ucl" />
+        }
+        @{
+            var n = Points.Count + 1;
+            var path = string.Join(" ", Points.Select((p, i) => $"{(i == 0 ? "M" : "L")}{X(i, n):0.#},{Y(p.X, lo, hi):0.#}"));
+        }
+        @if (Points.Count > 1)
+        {
+            <path d="@path" class="spc-minitrend__line" />
+        }
+        @for (var i = 0; i < Points.Count; i++)
+        {
+            var p = Points[i];
+            var bad = p.Violations.Count > 0 || p.OutOfSpec;
+            <circle cx="@X(i, n).ToString("0.#", Inv)" cy="@Y(p.X, lo, hi).ToString("0.#", Inv)" r="3" class="@(bad ? "spc-minitrend__pt is-bad" : "spc-minitrend__pt")">
+                <title>@SpcFormat.Time(p.InspectedAt) · @SpcFormat.Num(p.X, Decimals + 1)</title>
+            </circle>
+        }
+        @if (Pending is { } v)
+        {
+            var bad = Limits is { } lim && (v > lim.UclX || v < lim.LclX);
+            <circle cx="@X(n - 1, n).ToString("0.#", Inv)" cy="@Y(v, lo, hi).ToString("0.#", Inv)" r="4.5" class="@(bad ? "spc-minitrend__new is-bad" : "spc-minitrend__new")">
+                <title>This entry · @SpcFormat.Num(v, Decimals + 1)</title>
+            </circle>
+        }
+    </svg>
+}
+
+@code {
+    private const double W = 160;
+    private const double H = 44;
+    private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+
+    [Parameter] public IReadOnlyList<ChartPointDto> Points { get; set; } = [];
+    [Parameter] public ControlLimitDto? Limits { get; set; }
+    [Parameter] public decimal? Pending { get; set; }
+    [Parameter] public decimal? Lsl { get; set; }
+    [Parameter] public decimal? Usl { get; set; }
+    [Parameter] public int Decimals { get; set; } = 2;
+
+    private (decimal Lo, decimal Hi) Range()
+    {
+        var vals = Points.Select(p => p.X).ToList();
+        if (Pending is { } v) vals.Add(v);
+        if (Limits is { } l) { vals.Add(l.UclX); vals.Add(l.LclX); }
+        var lo = vals.Min();
+        var hi = vals.Max();
+        var pad = (hi - lo) * 0.12m;
+        if (pad == 0) pad = Math.Max(Math.Abs(hi) * 0.001m, 0.001m);
+        return (lo - pad, hi + pad);
+    }
+
+    private static double X(int i, int n) => n <= 1 ? W / 2 : 6 + i * (W - 12) / (n - 1);
+
+    private static double Y(decimal v, decimal lo, decimal hi) => H - 4 - (double)((v - lo) / (hi - lo)) * (H - 8);
+
+    private string Label()
+    {
+        var s = $"Last {Points.Count} subgroups";
+        if (Limits is { } l) s += $", control limits {SpcFormat.Num(l.LclX, Decimals + 1)} – {SpcFormat.Num(l.UclX, Decimals + 1)}";
+        if (Pending is { } v) s += $", this entry {SpcFormat.Num(v, Decimals + 1)}";
+        return s;
+    }
+}

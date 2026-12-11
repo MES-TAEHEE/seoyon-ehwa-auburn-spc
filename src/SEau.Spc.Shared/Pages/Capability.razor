@@ -1,0 +1,168 @@
+﻿@page "/capability"
+@inject ISpcData Data
+@inject UserSession Session
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Process capability · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 공정능력 (W-04, FR-SPC-03): Cp/Cpk/Pp/Ppk + 신호등, 히스토그램·규격선, 감사용 인쇄 *@
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudText Typo="Typo.h5" Style="font-weight:700">Process capability</MudText>
+        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap spc-noprint">
+            <StreamPicker Streams="_streams" Value="_stream" ValueChanged="StreamChangedAsync" Style="min-width:340px" />
+            <MudToggleGroup T="int" Value="_days" ValueChanged="DaysChangedAsync" Size="Size.Small" Color="Color.Primary" Outlined="true" Delimiters="true">
+                <MudToggleItem T="int" Value="7" Text="7 d" />
+                <MudToggleItem T="int" Value="30" Text="30 d" />
+                <MudToggleItem T="int" Value="90" Text="90 d" />
+            </MudToggleGroup>
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print" OnClick="PrintAsync" Disabled="_cap is null">Print report</MudButton>
+        </MudStack>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    @if (_streams.Count == 0 && !_loading)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No mass-production measurements in the last 90 days.</MudAlert>
+    }
+    else if (_cap is null || _ctq is null)
+    {
+        <MudProgressLinear Indeterminate="true" />
+    }
+    else
+    {
+        var c = _ctq;
+        var dec = c.DecimalPlaces + 1;
+        <div class="spc-print-head">
+            <MudText Typo="Typo.h6">Process capability report</MudText>
+            <MudText Typo="Typo.body2">Seoyon E-hwa Auburn · @_stream?.LineCode · @_stream?.MachineCode · @_stream?.PartNo · @c.CtqName (@c.Unit) · printed @SpcFormat.TimeFull(DateTimeOffset.UtcNow) by @Session.DisplayName</MudText>
+        </div>
+
+        <MudPaper Outlined="true" Class="pa-4 mb-3">
+            <div class="spc-facts spc-facts--row">
+                <div><span>Machine</span><strong>@_stream?.MachineCode</strong></div>
+                <div><span>Part</span><strong>@_stream?.PartNo</strong></div>
+                <div><span>CTQ</span><strong>@c.CtqName (@c.Unit)</strong></div>
+                <div><span>Spec (LSL / target / USL)</span><strong>@SpcFormat.Num(_cap.Lsl, c.DecimalPlaces) / @SpcFormat.Num(c.TargetValue, c.DecimalPlaces) / @SpcFormat.Num(_cap.Usl, c.DecimalPlaces)</strong></div>
+                <div><span>Period</span><strong>@SpcFormat.TimeFull(_cap.From) – @SpcFormat.TimeFull(_cap.To)</strong></div>
+                <div><span>Data</span><strong>@_cap.SubgroupCount subgroups · @_cap.SampleCount values</strong></div>
+            </div>
+        </MudPaper>
+
+        <div class="spc-kpis">
+            <KpiTile Label="Cpk" Value="@SpcFormat.Ratio(_cap.Cpk)" Status="@_cap.Status" Icon="@SpcFormat.StatusIcon(_cap.Status)"
+                     Caption="@($"{SpcFormat.StatusText(_cap.Status)} · target {SpcFormat.Ratio(_cap.CpkTarget)}, watch < {SpcFormat.Ratio(_cap.CpkWarn)}")" />
+            <KpiTile Label="Cp" Value="@SpcFormat.Ratio(_cap.Cp)" Caption="Potential (within)" />
+            <KpiTile Label="Ppk" Value="@SpcFormat.Ratio(_cap.Ppk)" Caption="Performance (overall)" />
+            <KpiTile Label="Pp" Value="@SpcFormat.Ratio(_cap.Pp)" Caption="Potential (overall)" />
+            <KpiTile Label="Mean" Value="@SpcFormat.Num(_cap.Mean, dec)" Caption="@($"σ within {SpcFormat.Num(_cap.SigmaWithin, dec + 1)} · overall {SpcFormat.Num(_cap.SigmaOverall, dec + 1)}")" />
+        </div>
+
+        <Panel Title="Distribution" Subtitle="@SigmaNote">
+            <Actions>
+                <div class="spc-legend">
+                    <span><i class="spc-legend__bar"></i>Count</span>
+                    <span><i class="spc-legend__curve"></i>Normal (σ within)</span>
+                    <span><i class="spc-legend__spec"></i>Spec limit</span>
+                </div>
+            </Actions>
+            <ChildContent>
+                <Histogram Bins="_cap.Histogram" Lsl="_cap.Lsl" Usl="_cap.Usl" Target="c.TargetValue" Mean="_cap.Mean"
+                           Sigma="_cap.SigmaWithin" Decimals="c.DecimalPlaces" Height="300" />
+                <table class="spc-table spc-table--compact mt-3">
+                    <thead><tr><th>Bin</th><th class="num">Count</th><th class="num">Share</th></tr></thead>
+                    <tbody>
+                        @foreach (var b in _cap.Histogram)
+                        {
+                            <tr>
+                                <td>@SpcFormat.Num(b.From, dec) – @SpcFormat.Num(b.To, dec)</td>
+                                <td class="num">@b.Count</td>
+                                <td class="num">@(_cap.SampleCount == 0 ? "—" : (b.Count * 100.0 / _cap.SampleCount).ToString("0.0"))%</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </ChildContent>
+        </Panel>
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "ctqId")] public int? CtqId { get; set; }
+    [SupplyParameterFromQuery(Name = "machineId")] public int? MachineId { get; set; }
+
+    private IReadOnlyList<StreamDto> _streams = [];
+    private StreamDto? _stream;
+    private CapabilityResponse? _cap;
+    private CtqDto? _ctq;
+    private int _days = 30;
+    private bool _loading = true;
+    private string? _error;
+
+    private string SigmaNote => _cap?.SigmaSource switch
+    {
+        "CONTROL_LIMIT" => "Cp/Cpk use σ from the approved control limits",
+        "ESTIMATED" => "No approved limits: Cp/Cpk use σ estimated from this period",
+        _ => "Not enough data for σ within",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!Session.IsSignedIn)
+            return;
+        try
+        {
+            _streams = await Data.GetStreamsAsync(null, null, 90);
+            _stream = _streams.FirstOrDefault(s => s.CtqId == CtqId && (MachineId is null || s.MachineId == MachineId)) ?? _streams.FirstOrDefault();
+            await LoadAsync();
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_stream is null)
+            return;
+        try
+        {
+            var from = SpcFormat.LocalMidnight(_days - 1);
+            _cap = await Data.GetCapabilityAsync(_stream.CtqId, _stream.MachineId, from, null);
+            _ctq = _cap.Ctq;
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task StreamChangedAsync(StreamDto stream)
+    {
+        if (stream is null)
+            return;
+        _stream = stream;
+        _cap = null;
+        Nav.NavigateTo(Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["ctqId"] = stream.CtqId, ["machineId"] = stream.MachineId }), replace: true);
+        await LoadAsync();
+    }
+
+    private async Task DaysChangedAsync(int days)
+    {
+        _days = days;
+        await LoadAsync();
+    }
+
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
+}

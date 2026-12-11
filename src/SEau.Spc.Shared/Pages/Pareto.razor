@@ -1,0 +1,325 @@
+﻿@page "/pareto"
+@*
+  다차원 파레토 (W-05, FR-SPC-05).
+  차원(불량유형·설비·품번·라인·근무조·검사자·일자)을 고르고, 막대를 누르면 그 값으로 거른 뒤 다음 차원으로 내려간다.
+  위의 칩이 지금 걸린 조건 — X 로 풀 수 있다. AA(기타) 상세 사유는 오른쪽에 묶어 보여 준다 (코드 승격 근거).
+*@
+@implements IAsyncDisposable
+@inject ISpcData Data
+@inject ILiveUpdates Live
+@inject IJSRuntime Js
+
+<PageTitle>Pareto · Seoyon E-hwa Auburn SPC</PageTitle>
+
+<RequireSignIn>
+    <div class="spc-pagehead">
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5" Style="font-weight:700">Pareto analysis</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Defect quantity by any dimension · click a bar to drill down</MudText>
+        </MudStack>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+            <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined">
+                <MudButton OnClick="() => QuickAsync(0)">Today</MudButton>
+                <MudButton OnClick="() => QuickAsync(6)">7 days</MudButton>
+                <MudButton OnClick="() => QuickAsync(29)">30 days</MudButton>
+                <MudButton OnClick="ThisMonthAsync">This month</MudButton>
+            </MudButtonGroup>
+            <MudDateRangePicker DateRange="_range" DateRangeChanged="RangeChangedAsync" Label="Production dates" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                DateFormat="yyyy-MM-dd" MaxDate="DateTime.Today.AddDays(1)" Style="width:290px" />
+            <MudSwitch T="bool" Value="_massOnly" ValueChanged="MassChangedAsync" Color="Color.Primary" Label="Mass production only" />
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Download" OnClick="ExportAsync" Disabled="_data is null">Excel</MudButton>
+        </MudStack>
+    </div>
+
+    <div class="spc-filterbar">
+        <div class="d-flex flex-wrap align-center" style="gap:4px" role="radiogroup" aria-label="Pareto dimension">
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mr-1">Group by</MudText>
+            @foreach (var (d, name) in Dims)
+            {
+                var dim = d;
+                <MudChip T="string" Text="@name" Size="Size.Small" Color="Color.Primary" Class="ma-0"
+                         Variant="@(dim == _dim ? Variant.Filled : Variant.Outlined)" Icon="@(dim == _dim ? Icons.Material.Filled.Check : null)"
+                         Disabled="IsFiltered(dim) && dim != ParetoDimensions.Date" OnClick="() => DimChangedAsync(dim)" role="radio" aria-checked="@(dim == _dim ? "true" : "false")" />
+            }
+        </div>
+        <div class="spc-crumbs">
+            @if (_crumbs.Count == 0)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary">No drill-down filter</MudText>
+            }
+            @foreach (var c in _crumbs)
+            {
+                <MudChip T="string" Size="Size.Small" Color="Color.Secondary" Variant="Variant.Filled" OnClose="() => RemoveCrumbAsync(c)">
+                    @DimName(c.Dim): @c.Label
+                </MudChip>
+            }
+            @if (_crumbs.Count > 1)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearAsync">Clear all</MudButton>
+            }
+        </div>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">@_error</MudAlert>
+    }
+
+    @if (_data is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        var vital = _data.Items.TakeWhile(i => i.CumulativePct - i.SharePct < 80).Count();
+        <div class="spc-kpis">
+            <KpiTile Label="Defects" Value="@SpcFormat.Count(_data.TotalQty)" Icon="@Icons.Material.Filled.ReportProblem"
+                     Caption="@($"{SpcFormat.Date(_data.Filter.From)} – {SpcFormat.Date(_data.Filter.To)}")" />
+            <KpiTile Label="Inspections" Value="@SpcFormat.Count(_data.InspectionCount)" Icon="@Icons.Material.Filled.FactCheck"
+                     Caption="@(_massOnly ? "mass production" : "all production types")" />
+            <KpiTile Label="@($"{DimName(_dim)} items")" Value="@SpcFormat.Count(_data.Items.Count)" Icon="@Icons.Material.Filled.FormatListNumbered"
+                     Caption="with at least one defect" />
+            <KpiTile Label="Vital few" Value="@(_dim == ParetoDimensions.Date ? "—" : SpcFormat.Count(vital))" Icon="@Icons.Material.Filled.FilterAlt"
+                     Caption="@(_dim == ParetoDimensions.Date ? "not ranked by date" : "items making up 80% of defects")" />
+        </div>
+
+        <div class="spc-grid12">
+            <Panel Title="@($"Defects by {DimName(_dim).ToLowerInvariant()}")" Subtitle="@Subtitle" Class="span-8">
+                @if (_dim == ParetoDimensions.Date)
+                {
+                    <ColumnChart Categories="@(_data.Items.Select(i => i.Key[5..]).ToList())"
+                                 Values="@(_data.Items.Select(i => (IReadOnlyList<double?>)[(double?)i.Qty]).ToList())"
+                                 Series="@(["Defects"])" Height="280" AriaLabel="Defects per day" EmptyText="No defects in this range."
+                                 TooltipText="@(i => $"{_data.Items[i].Key}\nDefects: {_data.Items[i].Qty:N0} ({_data.Items[i].SharePct:0.#}%)")"
+                                 OnSelect="i => DrillAsync(_data.Items[i])" />
+                }
+                else
+                {
+                    <BarList Items="_data.Items" ShowKey="@(_dim == ParetoDimensions.Defect)" OnSelect="DrillAsync" EmptyText="No defects match these filters." />
+                }
+            </Panel>
+            <Panel Title="Other (AA) reasons" Subtitle="Free-text reasons grouped · candidates for a new code" Class="span-4">
+                @if (_data.OtherReasons.Count == 0)
+                {
+                    <div class="spc-empty">No free-text reasons in this range.</div>
+                }
+                else
+                {
+                    <table class="spc-table spc-table--compact">
+                        <thead><tr><th>Reason</th><th class="num">Entries</th><th class="num">Qty</th><th>Last seen</th></tr></thead>
+                        <tbody>
+                            @foreach (var r in _data.OtherReasons.Take(15))
+                            {
+                                <tr title="@($"{r.DefectCode} · first {SpcFormat.Date(r.FirstDate)}")">
+                                    <td>@r.Reason</td>
+                                    <td class="num">@r.EntryCount</td>
+                                    <td class="num"><strong>@r.Qty</strong></td>
+                                    <td style="white-space:nowrap">@r.LastDate.ToString("MM-dd")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (_data.OtherReasons.FirstOrDefault(r => r.EntryCount >= 5) is { } top)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+                            “@top.Reason” was entered @top.EntryCount times. Consider promoting it to its own defect code.
+                        </MudAlert>
+                    }
+                }
+            </Panel>
+        </div>
+    }
+</RequireSignIn>
+
+@code {
+    [SupplyParameterFromQuery(Name = "dim")] public string? DimQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "from")] public string? FromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "to")] public string? ToQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "lineId")] public int? LineIdQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "machineId")] public int? MachineIdQuery { get; set; }
+
+    private sealed record Crumb(string Dim, string Value, string Label);
+
+    private static readonly (string Dim, string Name)[] Dims =
+    [
+        (ParetoDimensions.Defect, "Defect type"), (ParetoDimensions.Machine, "Machine"), (ParetoDimensions.Part, "Part"),
+        (ParetoDimensions.Line, "Line"), (ParetoDimensions.Shift, "Shift"), (ParetoDimensions.Inspector, "Inspector"), (ParetoDimensions.Date, "Date"),
+    ];
+
+    private string _dim = ParetoDimensions.Defect;
+    private DateRange _range = new();
+    private bool _massOnly = true;
+    private readonly List<Crumb> _crumbs = [];
+    private ParetoResponse? _data;
+    private string? _error;
+
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _debounce;
+
+    private static string DimName(string d) => Dims.FirstOrDefault(x => x.Dim == d).Name ?? d;
+
+    private bool IsFiltered(string d) => _crumbs.Any(c => c.Dim == d);
+
+    private string Subtitle => $"{(_massOnly ? "Mass production" : "All production types")} · {SpcFormat.Date(From)} – {SpcFormat.Date(To)}"
+                               + (_dim == ParetoDimensions.Date ? " · in date order" : " · largest first, Σ = cumulative share");
+
+    private static DateOnly Today => DateOnly.FromDateTime(SpcFormat.Local(DateTimeOffset.UtcNow).DateTime);
+    private DateOnly From => _range.Start is { } s ? DateOnly.FromDateTime(s) : Today.AddDays(-29);
+    private DateOnly To => _range.End is { } e ? DateOnly.FromDateTime(e) : Today;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (ParetoDimensions.IsValid(DimQuery?.ToUpperInvariant())) _dim = DimQuery!.ToUpperInvariant();
+        var from = DateOnly.TryParse(FromQuery, out var f) ? f : Today.AddDays(-29);
+        var to = DateOnly.TryParse(ToQuery, out var t) ? t : Today;
+        _range = new DateRange(from.ToDateTime(TimeOnly.MinValue), to.ToDateTime(TimeOnly.MinValue));
+
+        // 다른 화면에서 넘어온 조건은 이름을 모르니 한 번 조회해서 라벨을 찾는다
+        try
+        {
+            if (LineIdQuery is { } lineId)
+            {
+                var lines = await Data.GetLinesAsync(_cts.Token);
+                _crumbs.Add(new Crumb(ParetoDimensions.Line, lineId.ToString(), lines.FirstOrDefault(l => l.LineId == lineId)?.LineCode ?? $"#{lineId}"));
+            }
+            if (MachineIdQuery is { } machineId)
+            {
+                var snap = await Data.GetSnapshotAsync(_cts.Token);
+                _crumbs.Add(new Crumb(ParetoDimensions.Machine, machineId.ToString(), snap.Machines.FirstOrDefault(m => m.MachineId == machineId)?.MachineCode ?? $"#{machineId}"));
+            }
+        }
+        catch (SpcDataException ex) { _error = ex.Message; }
+
+        if (IsFiltered(_dim) && _dim != ParetoDimensions.Date) _dim = NextDim(_dim);
+        await LoadAsync();
+        Live.Changed += OnLiveChanged;
+    }
+
+    private DefectFilter BuildFilter()
+    {
+        string? V(string d) => _crumbs.FirstOrDefault(c => c.Dim == d)?.Value;
+        int? I(string d) => int.TryParse(V(d), out var x) ? x : null;
+        var from = From; var to = To;
+        if (V(ParetoDimensions.Date) is { } day && DateOnly.TryParse(day, out var dd)) { from = dd; to = dd; }
+        return new DefectFilter(from, to, I(ParetoDimensions.Line), I(ParetoDimensions.Machine), I(ParetoDimensions.Part),
+            V(ParetoDimensions.Shift), V(ParetoDimensions.Defect), I(ParetoDimensions.Inspector), _massOnly);
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _data = await Data.GetParetoAsync(_dim, BuildFilter(), _cts.Token);
+            _error = null;
+        }
+        catch (SpcDataException ex) { _error = ex.Message; }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>드릴다운 후 다음으로 볼 차원: 불량유형을 거르면 설비로, 나머지는 불량유형으로 (이미 걸린 차원은 건너뜀)</summary>
+    private string NextDim(string from)
+    {
+        string[] pref = from == ParetoDimensions.Defect
+            ? [ParetoDimensions.Machine, ParetoDimensions.Part, ParetoDimensions.Shift, ParetoDimensions.Inspector, ParetoDimensions.Date]
+            : [ParetoDimensions.Defect, ParetoDimensions.Machine, ParetoDimensions.Part, ParetoDimensions.Shift, ParetoDimensions.Inspector, ParetoDimensions.Date];
+        return pref.FirstOrDefault(d => !IsFiltered(d)) ?? ParetoDimensions.Date;
+    }
+
+    private async Task DrillAsync(ParetoItemDto item)
+    {
+        if (item.Key == "-") return;   // 인터페이스(검사자 없음)는 거를 수 없다
+        _crumbs.RemoveAll(c => c.Dim == _dim);
+        _crumbs.Add(new Crumb(_dim, item.Key, _dim == ParetoDimensions.Defect ? $"{item.Key} {item.Label}" : item.Label));
+        _dim = NextDim(_dim);
+        await LoadAsync();
+    }
+
+    private async Task RemoveCrumbAsync(Crumb c)
+    {
+        _crumbs.Remove(c);
+        await LoadAsync();
+    }
+
+    private async Task ClearAsync()
+    {
+        _crumbs.Clear();
+        await LoadAsync();
+    }
+
+    private async Task DimChangedAsync(string? d)
+    {
+        if (d is null || d == _dim) return;
+        _dim = d;
+        await LoadAsync();
+    }
+
+    private async Task RangeChangedAsync(DateRange r)
+    {
+        _range = r;
+        if (r.Start is not null && r.End is not null) await LoadAsync();
+    }
+
+    private async Task QuickAsync(int daysBack)
+    {
+        _range = new DateRange(Today.AddDays(-daysBack).ToDateTime(TimeOnly.MinValue), Today.ToDateTime(TimeOnly.MinValue));
+        _crumbs.RemoveAll(c => c.Dim == ParetoDimensions.Date);
+        await LoadAsync();
+    }
+
+    private async Task ThisMonthAsync()
+    {
+        _range = new DateRange(new DateTime(Today.Year, Today.Month, 1), Today.ToDateTime(TimeOnly.MinValue));
+        _crumbs.RemoveAll(c => c.Dim == ParetoDimensions.Date);
+        await LoadAsync();
+    }
+
+    private async Task MassChangedAsync(bool v)
+    {
+        _massOnly = v;
+        await LoadAsync();
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_data is not { } d) return;
+        var csv = new CsvBuilder();
+        csv.Line("Seoyon E-hwa Auburn SPC Pareto", DimName(_dim), $"{SpcFormat.Date(d.Filter.From)} – {SpcFormat.Date(d.Filter.To)}", _massOnly ? "Mass only" : "All types");
+        foreach (var c in _crumbs) csv.Line("Filter", DimName(c.Dim), c.Label);
+        csv.Line("Total defects", d.TotalQty).Line("Inspections", d.InspectionCount).Blank();
+        csv.Line("Rank", "Key", DimName(_dim), "Qty", "Share %", "Cumulative %");
+        var rank = 0;
+        foreach (var i in d.Items) csv.Line(++rank, i.Key, i.Label, i.Qty, i.SharePct, i.CumulativePct);
+        if (d.OtherReasons.Count > 0)
+        {
+            csv.Blank().Line("Code", "Other reason", "Entries", "Qty", "First", "Last");
+            foreach (var r in d.OtherReasons) csv.Line(r.DefectCode, r.Reason, r.EntryCount, r.Qty, r.FirstDate, r.LastDate);
+        }
+        await csv.DownloadAsync(Js, $"SPC_Pareto_{_dim}_{d.Filter.From:yyyyMMdd}-{d.Filter.To:yyyyMMdd}.csv");
+    }
+
+    private void OnLiveChanged(LiveUpdateKind kind)
+    {
+        if (kind != LiveUpdateKind.Inspection || To < Today) return;
+        var cts = new CancellationTokenSource();
+        Interlocked.Exchange(ref _debounce, cts)?.Cancel();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
+                await LoadAsync();
+                StateHasChanged();
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Live.Changed -= OnLiveChanged;
+        _cts.Cancel();
+        _debounce?.Cancel();
+        _cts.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

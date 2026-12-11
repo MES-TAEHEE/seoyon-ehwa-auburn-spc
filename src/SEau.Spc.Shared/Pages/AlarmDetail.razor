@@ -1,0 +1,233 @@
+﻿@page "/alarms/{AlarmId:long}"
+@inject ISpcData Data
+@inject UserSession Session
+@inject ISnackbar Snackbar
+
+<PageTitle>Alarm @AlarmId · Seoyon E-hwa Auburn SPC</PageTitle>
+
+@* 알람 상세 (W-07, FR-AL-02·05): 확인(담당자·메모) → 종결(조치 내용), 메모 이력, 발송 결과, 관리도 바로가기 *@
+<RequireSignIn>
+    <MudBreadcrumbs Items="_crumbs" Class="px-0 pt-0" />
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@_error</MudAlert>
+    }
+
+    @if (_alarm is null)
+    {
+        @if (_error is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+    }
+    else
+    {
+        var a = _alarm.Alarm;
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="8">
+                <MudPaper Outlined="true" Class="pa-5">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+                        <SeverityChip Severity="@a.Severity" />
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="SpcFormat.AlarmStatusColor(a.Status)" Class="ma-0">@SpcFormat.AlarmStatusText(a.Status)</MudChip>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">#@a.AlarmId · @SpcFormat.TimeFull(a.OccurredAt)</MudText>
+                    </MudStack>
+                    <MudText Typo="Typo.h5" Style="font-weight:700">@a.RuleName</MudText>
+                    <MudText Typo="Typo.body1" Class="mt-2">@a.Message</MudText>
+
+                    <div class="spc-facts mt-4">
+                        <div><span>Line</span><strong>@(a.LineCode ?? "—")</strong></div>
+                        <div><span>Machine</span><strong>@(a.MachineCode ?? "—")</strong></div>
+                        <div><span>Part</span><strong>@(a.PartNo ?? "—")</strong></div>
+                        <div><span>@(a.CtqCode is not null ? "CTQ" : "Defect")</span><strong>@(a.CtqCode ?? a.DefectCode ?? "—")</strong></div>
+                        @if (_alarm.CavityNo is not null)
+                        {
+                            <div><span>Cavity</span><strong>@_alarm.CavityNo</strong></div>
+                        }
+                        <div><span>Observed</span><strong>@SpcFormat.Num(a.ObservedValue, 4)</strong></div>
+                        <div><span>Limit</span><strong>@SpcFormat.Num(a.LimitValue, 4)</strong></div>
+                        <div><span>Assignee</span><strong>@(a.AssigneeName ?? "—")</strong></div>
+                        <div><span>Acknowledged</span><strong>@(_alarm.AckByName is null ? "—" : $"{_alarm.AckByName} · {SpcFormat.Time(_alarm.AckAt)}")</strong></div>
+                        <div><span>Closed</span><strong>@(_alarm.ClosedByName is null ? "—" : $"{_alarm.ClosedByName} · {SpcFormat.Time(_alarm.ClosedAt)}")</strong></div>
+                    </div>
+
+                    <MudStack Row="true" Spacing="2" Class="mt-4 flex-wrap">
+                        @if (_alarm.CtqId is { } ctq && _alarm.MachineId is { } m)
+                        {
+                            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ShowChart" Href="@($"charts?ctqId={ctq}&machineId={m}{(a.InspectionId is { } i ? $"&inspectionId={i}" : "")}")">Control chart</MudButton>
+                            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Insights" Href="@($"capability?ctqId={ctq}&machineId={m}")">Capability</MudButton>
+                        }
+                        @if (a.InspectionId is { } insp)
+                        {
+                            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.FactCheck" Href="@($"inspections?id={insp}")">Inspection #@insp</MudButton>
+                        }
+                    </MudStack>
+                </MudPaper>
+
+                <MudPaper Outlined="true" Class="pa-5 mt-3">
+                    <MudText Typo="Typo.subtitle1" Style="font-weight:600" Class="mb-2">Notes</MudText>
+                    @if (_alarm.Notes.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">No notes yet.</MudText>
+                    }
+                    else
+                    {
+                    <MudTimeline TimelinePosition="TimelinePosition.Start" Class="spc-timeline">
+                        @foreach (var n in _alarm.Notes)
+                        {
+                            <MudTimelineItem Size="Size.Small" Color="Color.Primary">
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@n.CreatedByName · @SpcFormat.TimeFull(n.CreatedAt)</MudText>
+                                <MudText Typo="Typo.body2" Style="white-space:pre-wrap">@n.NoteText</MudText>
+                            </MudTimelineItem>
+                        }
+                    </MudTimeline>
+                    }
+                    @if (Session.IsInspector)
+                    {
+                        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.End" Class="mt-2">
+                            <MudTextField T="string" @bind-Value="_note" Label="Add a note" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" Sizing="InputSizing.Auto" MaxLength="1000" Class="flex-grow-1" />
+                            <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="AddNoteAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_note))">Add</MudButton>
+                        </MudStack>
+                    }
+                </MudPaper>
+            </MudItem>
+
+            <MudItem xs="12" md="4">
+                <MudPaper Outlined="true" Class="pa-5">
+                    <MudText Typo="Typo.subtitle1" Style="font-weight:600" Class="mb-3">Action</MudText>
+                    @if (a.Status == AlarmStatuses.Closed)
+                    {
+                        <MudAlert Severity="Severity.Success" Dense="true" Variant="Variant.Text">This alarm is closed.</MudAlert>
+                    }
+                    else
+                    {
+                        @if (a.Status == AlarmStatuses.Open && Session.IsInspector)
+                        {
+                            <MudTextField T="string" @bind-Value="_ackNote" Label="What did you check? (optional)" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" Sizing="InputSizing.Auto" />
+                            <MudCheckBox T="bool" @bind-Value="_assignMe" Label="Assign to me" Color="Color.Primary" Dense="true" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Warning" FullWidth="true" Class="mt-2" OnClick="AckAsync" Disabled="_busy"
+                                       StartIcon="@Icons.Material.Filled.Visibility">Acknowledge</MudButton>
+                            <MudDivider Class="my-4" />
+                        }
+                        @if (Session.IsManager)
+                        {
+                            <MudTextField T="string" @bind-Value="_closeNote" Label="Action taken (required)" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="3" Sizing="InputSizing.Auto"
+                                          HelperText="Example: mold cleaned, 5 parts re-checked OK" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" FullWidth="true" Class="mt-2" OnClick="CloseAsync"
+                                       Disabled="@(_busy || (_closeNote?.Trim().Length ?? 0) < 3)" StartIcon="@Icons.Material.Filled.TaskAlt">Close alarm</MudButton>
+                        }
+                        else if (a.Status == AlarmStatuses.Ack)
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">Waiting for a QA manager to close it.</MudText>
+                        }
+                    }
+                </MudPaper>
+
+                <MudPaper Outlined="true" Class="pa-5 mt-3">
+                    <MudText Typo="Typo.subtitle1" Style="font-weight:600" Class="mb-2">Notifications</MudText>
+                    @if (_alarm.Notifications.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">No routing matched this alarm.</MudText>
+                    }
+                    @foreach (var n in _alarm.Notifications)
+                    {
+                        <div class="spc-notif">
+                            <MudIcon Icon="@(n.Channel == "TEAMS" ? Icons.Material.Filled.Groups : Icons.Material.Filled.Email)" Size="Size.Small" />
+                            <div class="spc-notif__text">
+                                <div><strong>@(n.Channel == "TEAMS" ? "Teams" : "Email")</strong> · <span class="text-truncate">@n.Target</span></div>
+                                <div class="spc-notif__meta">
+                                    @NotificationStatus(n)
+                                    @if (n.LastError is not null && n.Status != "SENT")
+                                    {
+                                        <span title="@n.LastError"> · @n.LastError</span>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </MudPaper>
+            </MudItem>
+        </MudGrid>
+    }
+</RequireSignIn>
+
+@code {
+    [Parameter] public long AlarmId { get; set; }
+
+    private AlarmDetailDto? _alarm;
+    private string? _error;
+    private bool _busy;
+    private string? _note, _ackNote, _closeNote;
+    private bool _assignMe = true;
+    private List<BreadcrumbItem> _crumbs = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _crumbs = [new("Alarms", "alarms"), new($"#{AlarmId}", null, true)];
+        if (!Session.IsSignedIn)
+            return;
+        try
+        {
+            _alarm = await Data.GetAlarmAsync(AlarmId);
+            _error = null;
+        }
+        catch (SpcDataException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private static string NotificationStatus(NotificationDto n) => n.Status switch
+    {
+        "SENT" => $"Sent {SpcFormat.Time(n.SentAt)}",
+        "PENDING" => "Waiting to send",
+        "SENDING" => "Sending…",
+        "FAILED" => $"Retrying (attempt {n.Attempts})",
+        "DEAD" => $"Gave up after {n.Attempts} attempts",
+        _ => n.Status,
+    };
+
+    private Task AckAsync() => RunAsync(() => Data.AcknowledgeAlarmAsync(AlarmId,
+        new AlarmAckRequest(_assignMe ? Session.UserId : null, string.IsNullOrWhiteSpace(_ackNote) ? null : _ackNote.Trim())), "Alarm acknowledged");
+
+    private Task CloseAsync() => RunAsync(() => Data.CloseAlarmAsync(AlarmId, new AlarmCloseRequest(_closeNote!.Trim())), "Alarm closed");
+
+    private async Task AddNoteAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Data.AddAlarmNoteAsync(AlarmId, new AlarmNoteRequest(_note!.Trim()));
+            _note = null;
+            _alarm = await Data.GetAlarmAsync(AlarmId);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunAsync(Func<Task<AlarmDetailDto>> action, string done)
+    {
+        _busy = true;
+        try
+        {
+            _alarm = await action();
+            _ackNote = _closeNote = null;
+            Snackbar.Add(done, Severity.Success);
+        }
+        catch (SpcDataException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Error);
+            _alarm = await Data.GetAlarmAsync(AlarmId);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
