@@ -1,0 +1,67 @@
+# 브라우저 데모(src/SEau.Spc.Demo)를 GitHub Pages 에 올린다.
+# main 에 push 하면 자동 실행. 주소: https://<계정>.github.io/<저장소>/
+name: Demo site (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/SEau.Spc.Demo/**"
+      - "src/SEau.Spc.Shared/**"
+      - "src/SEau.Spc.Contracts/**"
+      - "src/SEau.Spc.Engine/**"
+      - "src/SEau.Spc.Biometrics/**"
+      - "src/SEau.Spc.Infrastructure/Demo/DemoPlantModel.cs"
+      - ".github/workflows/demo-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Publish
+        run: dotnet publish src/SEau.Spc.Demo/SEau.Spc.Demo.csproj -c Release -o publish -nologo
+
+      - name: Prepare site (base path, SPA fallback)
+        run: |
+          base="/${GITHUB_REPOSITORY#*/}/"
+          site=publish/wwwroot
+          sed -i "s|<base href=\"/\" />|<base href=\"$base\" />|" "$site/index.html"
+          # 압축본은 Pages 가 쓰지 않으므로 지우고(용량 절약), index.html 수정 뒤 낡은 압축본이 남지 않게 한다
+          find "$site" -name '*.br' -delete
+          find "$site" -name '*.gz' -delete
+          # 없는 경로(/dashboard 같은 직접 링크·새로고침)에 Pages 가 주는 404.html 도 같은 앱
+          cp "$site/index.html" "$site/404.html"
+          # _framework 처럼 밑줄로 시작하는 폴더를 숨기지 않게
+          touch "$site/.nojekyll"
+          grep -o '<base href="[^"]*"' "$site/index.html"
+          du -sh "$site"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish/wwwroot
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

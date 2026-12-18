@@ -105,6 +105,8 @@ API 통합 테스트는 실행할 때마다 `SEauSpc_ApiTest_<PC이름>` DB 를 
 
 설치·DB 없이 주소만으로 화면을 둘러볼 수 있는 데모입니다 (`src/SEau.Spc.Demo`, Blazor WebAssembly).
 
+**주소: https://mes-taehee.github.io/seoyon-ehwa-auburn-spc/** — `main` 에 push 하면 `.github/workflows/demo-pages.yml` 이 자동으로 다시 올립니다 (Actions 탭에서 수동 실행도 가능).
+
 - 모든 데이터는 **보는 사람의 브라우저 안**에서 만들어집니다. 서버·DB 에 접속하지 않고, 새로고침하면 처음 상태로 돌아갑니다.
 - 데모 계정: `9001` 품질 관리자, `1001` 검사원 · PIN `2468` (화면 왼쪽 아래 안내 상자에도 표시). 실제 계정과 무관한 가짜 직원입니다.
 - 동작: 공용 개발 DB 에서 뽑은 60일치 스냅샷(`wwwroot/data/snapshot.json`)을 7일 단위로 옮겨 "오늘"에 맞추고, 남는 며칠은 서버 데모 공장과 같은 공정 모델(`DemoPlantModel.cs`)로 이어서 만든 뒤 15초마다 새 검사를 넣습니다. 알람 평가·확인·종결도 서버와 같은 규칙입니다.
